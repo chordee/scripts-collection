@@ -21,10 +21,34 @@ class SubmissionSettings:
     is_simulation: bool = False
 
 
+# PATH is deliberately absent: setEnv replaces the value on the worker rather
+# than appending to it, so propagating the submitting workstation's PATH wipes
+# out whatever the farm put on the worker's own -- including the directory
+# holding Arnold's ai.dll, which Windows locates through the DLL search path.
+# The worker's environment is the farm's to configure.
+#
+# PYTHONPATH is not on the list either: afrender cannot override a farm
+# machine's own value (see with_python_path()), so the farm's paths go in the
+# render command.
 ALLOWED_ENV_NAMES = frozenset(
-    {"PATH", "PYTHONPATH", "SIDEFXLABS", "HOUDINI_PATH", "HOUDINI_CGRU_PATH"}
+    {"SIDEFXLABS", "HOUDINI_PATH", "HOUDINI_OTLSCAN_PATH", "HOUDINI_CGRU_PATH"}
 )
-ALLOWED_ENV_PREFIXES = ("CGRU_", "RP_", "PUB_", "JOB_", "AXIOM_", "REZ_")
+ALLOWED_ENV_PREFIXES = (
+    "CGRU_",
+    "RP_",
+    "PUB_",
+    "JOB_",
+    "AXIOM_",
+    "REZ_",
+    # HTOA (Arnold for Houdini): HTOA/HTOA_* point at the plugin install and
+    # ARNOLD_* at the renderer. Windows upper-cases os.environ keys, hence the
+    # case-insensitive match below.
+    "HTOA",
+    "ARNOLD_",
+)
+# LICENSE: license servers are the farm's to configure -- a workstation serving
+# its own licenses has them set to <port>@localhost, which on a worker would
+# point back at the worker itself.
 DISALLOWED_ENV_SUBSTRINGS = (
     "KEY",
     "TOKEN",
@@ -35,16 +59,94 @@ DISALLOWED_ENV_SUBSTRINGS = (
     "PWD",
     "CREDENTIAL",
     "AUTH",
+    "LICENSE",
 )
+
+
+# Path-list variables whose names do not end in "PATH". Anything that does end
+# that way is covered by the suffix rule below; this set is only for the
+# exceptions -- HTOA's MaterialX definitions list being the one that prompted
+# it. Expansion is deliberately not applied to every propagated variable: a
+# non-path value that merely happens to contain "~" and to match a file
+# relative to the current working directory would otherwise be rewritten.
+SHORT_PATH_ENV_NAMES = frozenset({"ARNOLD_MATERIALX_NODE_DEFINITIONS"})
+
+
+def needs_short_path_expansion(name: str) -> bool:
+    """Return True if this variable's value is a path list worth expanding."""
+    upper_name = name.upper()
+    return upper_name.endswith("PATH") or upper_name in SHORT_PATH_ENV_NAMES
+
+
+def to_forward_slashes(value: str, platform_name=os.name) -> str:
+    """Rewrite Windows backslashes as forward slashes.
+
+    Every path list propagated is consumed by Houdini, Arnold, or Python, all
+    of which take forward slashes on Windows, and Houdini authors HOUDINI_PATH
+    that way itself. Path.resolve() hands back native separators, which would
+    otherwise leave a single value mixing both styles once one entry is
+    expanded.
+    """
+    if platform_name != "nt":
+        return value
+    return value.replace("\\", "/")
+
+
+def expand_short_paths(value: str, platform_name=os.name) -> str:
+    """Expand Windows 8.3 short path components ("PROGRA~1") to their long form.
+
+    HTOA authors several of its variables from short paths (seen in
+    HOUDINI_PATH and ARNOLD_MATERIALX_NODE_DEFINITIONS). Those aliases are
+    generated per-volume on the machine that created the directory, so a farm
+    worker may resolve one to a different directory, or fail outright when
+    8dot3name is disabled on its volumes.
+
+    Only entries that contain "~" *and* exist on disk are rewritten, so
+    non-path tokens pass through untouched -- Houdini's "&" (meaning the
+    default path) must survive verbatim. Callers apply this only to variables
+    :func:`needs_short_path_expansion` accepts.
+    """
+    if platform_name != "nt" or "~" not in value:
+        return value
+    expanded = []
+    for part in value.split(os.pathsep):
+        if "~" in part and os.path.exists(part):
+            try:
+                expanded.append(str(Path(part).resolve()))
+            except OSError:
+                expanded.append(part)
+        else:
+            expanded.append(part)
+    return os.pathsep.join(expanded)
+
+
+# Put on the farm machine's PYTHONPATH by the render command: pipeline packages
+# the farm machines do not have on their own PYTHONPATH.
+FARM_PYTHON_PATHS = ("C:/RP_APP/show_pipe_infra_transition/common/python/3",)
+
+
+# Pipeline variables that describe the submitting workstation rather than the
+# job: sent to a farm machine they would make it believe it is that workstation
+# (RP_WORK_NODE_TYPE=ws, RP_HOST_NAME) or share its PilotPDG session.
+# RP_APP_INFO and RP_TMP_DPATH stay allowed: the pipeline's startup code reads
+# both, and formats a path from RP_TMP_DPATH without a fallback.
+DISALLOWED_ENV_NAMES = frozenset({
+    "RP_WORK_NODE_TYPE",
+    "RP_HOST_NAME",
+    "RP_HOST_DNS_NAME",
+    "RP_PILOTPDG_SESSION_ID",
+})
 
 
 def is_allowed_env_var(name: str) -> bool:
     """Return True if the environment variable is approved for farm propagation."""
     upper_name = name.upper()
+    if upper_name in DISALLOWED_ENV_NAMES:
+        return False
     if any(sub in upper_name for sub in DISALLOWED_ENV_SUBSTRINGS):
         return False
-    return name in ALLOWED_ENV_NAMES or any(
-        name.startswith(prefix) for prefix in ALLOWED_ENV_PREFIXES
+    return upper_name in ALLOWED_ENV_NAMES or any(
+        upper_name.startswith(prefix) for prefix in ALLOWED_ENV_PREFIXES
     )
 
 
@@ -162,7 +264,23 @@ def validate_settings(settings, hou_module, is_file=os.path.isfile):
     return rop
 
 
-def build_render_command(settings, hip_path, rop_path=None, platform_name=os.name):
+def with_python_path(command, python_path, platform_name=os.name):
+    """Prefix ``command`` with a cmd ``set`` of PYTHONPATH, on Windows.
+
+    PYTHONPATH cannot go through block.setEnv(): afrender on Windows appends
+    the block's variables to its own environment without removing a variable
+    of the same name, so on a farm machine that defines PYTHONPATH itself every
+    program keeps reading the machine's value. Setting it in the cmd.exe that
+    runs the command does take, and %PYTHONPATH% keeps the machine's own
+    entries after ours.
+    """
+    if platform_name != "nt" or not python_path:
+        return command
+    return f'set "PYTHONPATH={python_path};%PYTHONPATH%" && {command}'
+
+
+def build_render_command(settings, hip_path, rop_path=None, platform_name=os.name,
+                         python_path=None):
     hip = encode_text(hip_path)
     rop = encode_text(rop_path if rop_path is not None else settings.rop_path)
     code = (
@@ -177,7 +295,7 @@ def build_render_command(settings, hip_path, rop_path=None, platform_name=os.nam
     )
     hython_path = os.path.normpath(settings.hython_path)
     executable = subprocess.list2cmdline([hython_path])
-    command = f'{executable} -c "{code}"'
+    command = with_python_path(f'{executable} -c "{code}"', python_path, platform_name)
     if platform_name == "nt":
         return f'"{command}"'
     return command
@@ -202,7 +320,9 @@ def submit_job(settings, hou_module, af_module, is_file=os.path.isfile):
         frames_per_task = settings.frame_end - settings.frame_start + 1
 
     block = af_module.Block(rop.name(), "hbatch")
-    block.setCommand(build_render_command(settings, hip_path, rop_path=rop.path()))
+    block.setCommand(build_render_command(
+        settings, hip_path, rop_path=rop.path(),
+        python_path=os.pathsep.join(FARM_PYTHON_PATHS)))
     block.setNumeric(
         settings.frame_start,
         settings.frame_end,
@@ -214,7 +334,10 @@ def submit_job(settings, hou_module, af_module, is_file=os.path.isfile):
     if callable(getattr(block, "setEnv", None)):
         for env_key, env_val in os.environ.items():
             if is_allowed_env_var(env_key):
-                block.setEnv(env_key, str(env_val))
+                value = str(env_val)
+                if needs_short_path_expansion(env_key):
+                    value = to_forward_slashes(expand_short_paths(value))
+                block.setEnv(env_key, value)
 
     job.blocks.append(block)
     return job.send()

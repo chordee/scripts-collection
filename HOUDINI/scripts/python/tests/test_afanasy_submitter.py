@@ -12,6 +12,7 @@ if PACKAGE_PARENT not in sys.path:
     sys.path.insert(0, PACKAGE_PARENT)
 
 from chd_toolkits.afanasy_submitter import (  # noqa: E402
+    FARM_PYTHON_PATHS,
     SubmissionSettings,
     USDRENDER_ROP_DEFAULT_SAVE_DIRECTORY,
     _create_dialog_class,
@@ -20,13 +21,17 @@ from chd_toolkits.afanasy_submitter import (  # noqa: E402
     configure_usdrender_rop_settings,
     decode_text,
     encode_text,
+    expand_short_paths,
     is_allowed_env_var,
+    needs_short_path_expansion,
+    to_forward_slashes,
     resolve_rop_node,
     session_defaults,
     show,
     submit_job,
     validate_settings,
     validate_usdrender_rop_settings,
+    with_python_path,
 )
 
 
@@ -453,17 +458,40 @@ class SubmitterJobTests(unittest.TestCase):
         self.assertEqual(events, [("set_deletefiles", "always"), ("save",)])
 
     def test_is_allowed_env_var(self):
-        self.assertTrue(is_allowed_env_var("PATH"))
-        self.assertTrue(is_allowed_env_var("PYTHONPATH"))
+        # PATH must never be propagated: setEnv replaces it on the worker, which
+        # would wipe the farm's own PATH and with it the directory holding
+        # Arnold's ai.dll.
+        self.assertFalse(is_allowed_env_var("PATH"))
+        # afrender cannot override a farm machine's own PYTHONPATH; it goes in
+        # the render command instead.
+        self.assertFalse(is_allowed_env_var("PYTHONPATH"))
         self.assertTrue(is_allowed_env_var("SIDEFXLABS"))
         self.assertTrue(is_allowed_env_var("HOUDINI_PATH"))
         self.assertTrue(is_allowed_env_var("HOUDINI_CGRU_PATH"))
+        self.assertTrue(is_allowed_env_var("HOUDINI_OTLSCAN_PATH"))
+        self.assertTrue(needs_short_path_expansion("HOUDINI_OTLSCAN_PATH"))
         self.assertTrue(is_allowed_env_var("CGRU_LOCATION"))
         self.assertTrue(is_allowed_env_var("RP_PROJECT"))
         self.assertTrue(is_allowed_env_var("PUB_VERSION"))
         self.assertTrue(is_allowed_env_var("JOB_ROOT"))
         self.assertTrue(is_allowed_env_var("AXIOM_PATH"))
         self.assertTrue(is_allowed_env_var("REZ_USED_REQUEST"))
+        self.assertTrue(is_allowed_env_var("HTOA"))
+        self.assertTrue(is_allowed_env_var("HTOA_PATH"))
+        self.assertTrue(is_allowed_env_var("ARNOLD_ROOT"))
+        self.assertTrue(is_allowed_env_var("ARNOLD_PLUGIN_PATH"))
+        # Windows upper-cases os.environ keys, but a POSIX submitter sees the
+        # var under its authored mixed-case spelling.
+        self.assertTrue(is_allowed_env_var("htoa_path"))
+        # License servers are left to the farm, whatever the prefix.
+        self.assertFalse(is_allowed_env_var("SOLIDANGLE_LICENSE"))
+        self.assertFalse(is_allowed_env_var("solidangle_LICENSE"))
+        self.assertFalse(is_allowed_env_var("ARNOLD_LICENSE_ORDER"))
+        self.assertFalse(is_allowed_env_var("ADSKFLEX_LICENSE_FILE"))
+        # Variables a running Houdini adds to its own process are not sent.
+        for name in ("HOUDINI_USER_PREF_DIR", "HOUDINI_TEMP_DIR", "HOUDINI_VERSION",
+                     "HOUDINI_USD_DSO_PATH", "HOUDINI_HQUEUE_SERVER", "HFS"):
+            self.assertFalse(is_allowed_env_var(name), name)
         self.assertFalse(is_allowed_env_var("PASSWORD"))
         self.assertFalse(is_allowed_env_var("SECRET_KEY"))
         self.assertFalse(is_allowed_env_var("FOO_VAR"))
@@ -474,6 +502,172 @@ class SubmitterJobTests(unittest.TestCase):
         self.assertFalse(is_allowed_env_var("REZ_PASS"))
         self.assertFalse(is_allowed_env_var("RP_SECRET_KEY"))
         self.assertFalse(is_allowed_env_var("PUB_CREDENTIALS"))
+        # The deny list still wins over the newly allowed prefixes
+        self.assertFalse(is_allowed_env_var("ARNOLD_LICENSE_KEY"))
+        self.assertFalse(is_allowed_env_var("HTOA_AUTH_TOKEN"))
+
+    def test_workstation_specific_pipeline_variables_are_not_sent(self):
+        for name in ("RP_WORK_NODE_TYPE", "RP_HOST_NAME", "RP_HOST_DNS_NAME",
+                     "RP_PILOTPDG_SESSION_ID", "rp_host_name"):
+            self.assertFalse(is_allowed_env_var(name), name)
+        # The rest of the RP_ prefix still goes -- the pipeline's startup code
+        # reads RP_APP_INFO and RP_TMP_DPATH.
+        for name in ("RP_JOB_INFO", "RP_SHOW_INFO", "RP_APP_DPATH", "RP_SITE_SNAME",
+                     "RP_APP_INFO", "RP_TMP_DPATH"):
+            self.assertTrue(is_allowed_env_var(name), name)
+
+    def test_needs_short_path_expansion(self):
+        self.assertTrue(needs_short_path_expansion("PATH"))
+        self.assertTrue(needs_short_path_expansion("PYTHONPATH"))
+        self.assertTrue(needs_short_path_expansion("HOUDINI_PATH"))
+        self.assertTrue(needs_short_path_expansion("ARNOLD_PLUGIN_PATH"))
+        self.assertTrue(needs_short_path_expansion("HTOA_PATH"))
+        self.assertTrue(needs_short_path_expansion("houdini_path"))
+        # A path list whose name does not end in PATH still needs expanding
+        self.assertTrue(needs_short_path_expansion("ARNOLD_MATERIALX_NODE_DEFINITIONS"))
+        # Outside the rule: non-path values, plus single-path variables like
+        # ARNOLD_ROOT that the PATH suffix does not cover. Leaving those alone
+        # is the safe default -- add them to SHORT_PATH_ENV_NAMES if one turns
+        # out to be authored as a short path.
+        self.assertFalse(needs_short_path_expansion("SOLIDANGLE_LICENSE"))
+        self.assertFalse(needs_short_path_expansion("ARNOLD_ROOT"))
+        self.assertFalse(needs_short_path_expansion("JOB_NAME"))
+        self.assertFalse(needs_short_path_expansion("REZ_ENV"))
+
+    def test_to_forward_slashes(self):
+        self.assertEqual(
+            to_forward_slashes("C:\\Program Files\\Foo", platform_name="nt"),
+            "C:/Program Files/Foo",
+        )
+        # The os.pathsep separator itself is untouched
+        self.assertEqual(
+            to_forward_slashes("C:\\a;D:/b;&", platform_name="nt"),
+            "C:/a;D:/b;&",
+        )
+        # POSIX backslashes are legal filename characters, so leave them alone
+        self.assertEqual(
+            to_forward_slashes("/opt/a\\b", platform_name="posix"), "/opt/a\\b"
+        )
+
+    def test_submit_job_normalizes_separators_and_omits_system_path(self):
+        hou_module = FakeHou()
+        hou_module.hipFile = FakeHipFileWithSave()
+        test_env = {
+            # Read by Houdini / Python -> forward slashes
+            "HOUDINI_PATH": "D:\\houdini\\lib;&",
+            "PYTHONPATH": "D:\\py\\lib",
+            # Never propagated -- the worker keeps the farm's own PATH
+            "PATH": "C:/Windows/system32;D:\\tools",
+        }
+        with mock.patch.dict(os.environ, test_env, clear=True):
+            submit_job(
+                make_settings(),
+                hou_module,
+                FakeAf,
+                is_file=lambda _: True,
+            )
+        block = FakeAf.last_job.blocks[0]
+        self.assertNotIn("PATH", block.env)
+        self.assertNotIn("PYTHONPATH", block.env)
+        if os.name == "nt":
+            self.assertEqual(block.env.get("HOUDINI_PATH"), "D:/houdini/lib;&")
+            self.assertIn('set "PYTHONPATH=C:/RP_APP/show_pipe_infra_transition/common/python/3;%PYTHONPATH%" && ', block.command)
+
+    def test_with_python_path(self):
+        self.assertEqual(with_python_path("run -c x", "C:/a;C:/b", platform_name="nt"),
+                         'set "PYTHONPATH=C:/a;C:/b;%PYTHONPATH%" && run -c x')
+        self.assertEqual(with_python_path("run -c x", "", platform_name="nt"), "run -c x")
+        self.assertEqual(with_python_path("run -c x", "/a", platform_name="posix"), "run -c x")
+
+    def test_farm_python_path(self):
+        self.assertEqual(FARM_PYTHON_PATHS, ("C:/RP_APP/show_pipe_infra_transition/common/python/3",))
+
+    def test_python_path_is_set_inside_the_outer_quotes(self):
+        command = build_render_command(make_settings(), "D:/a.hip", "/out/r",
+                                       platform_name="nt", python_path="C:/RP_APP/py")
+        self.assertTrue(command.startswith('"set "PYTHONPATH=C:/RP_APP/py;%PYTHONPATH%" && '))
+        self.assertTrue(command.endswith('"'))
+
+    def test_expand_short_paths_is_a_noop_off_windows(self):
+        value = "C:\\PROGRA~1\\Foo"
+        self.assertEqual(expand_short_paths(value, platform_name="posix"), value)
+
+    def test_expand_short_paths_leaves_values_without_tilde_untouched(self):
+        value = "D:/Programs/Side Effects Software/Houdini 22.0.429"
+        self.assertEqual(expand_short_paths(value, platform_name="nt"), value)
+
+    def test_expand_short_paths_preserves_non_path_tokens(self):
+        # Houdini's "&" (the default path) must survive verbatim, and a short
+        # path that does not exist is left alone rather than guessed at.
+        for value in ("&", "C:\\NOEXIST~1\\foo"):
+            self.assertEqual(expand_short_paths(value, platform_name="nt"), value)
+
+    def test_expand_short_paths_expands_a_real_short_path(self):
+        if os.name != "nt":
+            self.skipTest("8.3 short paths are Windows-only")
+        import ctypes
+
+        long_path = os.environ.get("ProgramFiles", "C:\\Program Files")
+        buffer = ctypes.create_unicode_buffer(260)
+        if not ctypes.windll.kernel32.GetShortPathNameW(long_path, buffer, 260):
+            self.skipTest("8dot3name is disabled on this volume")
+        short_path = buffer.value
+        if "~" not in short_path:
+            self.skipTest("no 8.3 alias generated for this directory")
+
+        self.assertEqual(expand_short_paths(short_path), long_path)
+
+        mixed = os.pathsep.join([short_path, "D:/keep/as-is", "&"])
+        expanded = expand_short_paths(mixed).split(os.pathsep)
+        self.assertEqual(expanded, [long_path, "D:/keep/as-is", "&"])
+
+    def test_submit_job_expands_short_paths_in_environment_values(self):
+        if os.name != "nt":
+            self.skipTest("8.3 short paths are Windows-only")
+        import ctypes
+
+        long_path = os.environ.get("ProgramFiles", "C:\\Program Files")
+        buffer = ctypes.create_unicode_buffer(260)
+        if not ctypes.windll.kernel32.GetShortPathNameW(long_path, buffer, 260):
+            self.skipTest("8dot3name is disabled on this volume")
+        short_path = buffer.value
+        if "~" not in short_path:
+            self.skipTest("no 8.3 alias generated for this directory")
+
+        hou_module = FakeHou()
+        hou_module.hipFile = FakeHipFileWithSave()
+        with mock.patch.dict(os.environ, {"HOUDINI_PATH": short_path}, clear=True):
+            submit_job(
+                make_settings(),
+                hou_module,
+                FakeAf,
+                is_file=lambda _: True,
+            )
+        block = FakeAf.last_job.blocks[0]
+        # HOUDINI_PATH is normalized to forward slashes on the way out, which is
+        # how Houdini authors it in the first place.
+        self.assertEqual(block.env.get("HOUDINI_PATH"), to_forward_slashes(long_path))
+
+    def test_submit_job_only_expands_declared_path_list_variables(self):
+        # Not every propagated variable is a path, so expansion must not run
+        # over all of them -- only the ones in SHORT_PATH_ENV_NAMES.
+        hou_module = FakeHou()
+        hou_module.hipFile = FakeHipFileWithSave()
+        test_env = {
+            "JOB_NAME": "shot~1",
+            "PUB_TAG": "v~1",
+            "ARNOLD_ROOT": "D:/Programs/Arnold-7.0.0.2-windows",
+        }
+        with mock.patch.dict(os.environ, test_env, clear=True):
+            submit_job(
+                make_settings(),
+                hou_module,
+                FakeAf,
+                is_file=lambda _: True,
+            )
+        block = FakeAf.last_job.blocks[0]
+        for name, value in test_env.items():
+            self.assertEqual(block.env.get(name), value)
 
     def test_submit_job_injects_environment_variables(self):
         hou_module = FakeHou()
