@@ -1,4 +1,7 @@
-from PySide2 import QtWidgets, QtGui, QtCore
+try:
+    from PySide6 import QtWidgets, QtGui, QtCore
+except ImportError:
+    from PySide2 import QtWidgets, QtGui, QtCore
 from maya import cmds
 
 
@@ -71,7 +74,7 @@ class System_Tab(QtWidgets.QWidget):
             QtWidgets.QMessageBox.warning(self, "Parent Shape", f"Parent 失敗: {e}")
             return
 
-        if not cmds.listRelatives(sels[0], s=True):
+        if not cmds.listRelatives(sels[0]):
             try:
                 cmds.delete(sels[0])
             except Exception as e:
@@ -81,31 +84,42 @@ class System_Tab(QtWidgets.QWidget):
 
     def import_all_refs(self):
         """
-        匯入所有 reference，最多 100 次迴圈防止無窮迴圈。
+        匯入所有 reference，最多 100 次迴圈防止無窮迴圈；失敗的不重試，最後一次列出。
         """
-        loop_count = 0
-        while len(cmds.file(q=1, r=1)) > 0:
-            for f in cmds.file(q=1, r=1):
+        failed = {}
+        for _ in range(100):
+            pending = [f for f in cmds.file(q=1, r=1) if f not in failed]
+            if not pending:
+                break
+            for f in pending:
                 try:
                     cmds.file(f, importReference=True)
                 except Exception as e:
-                    QtWidgets.QMessageBox.warning(
-                        self, "Import All References", f"匯入 reference 失敗: {e}"
-                    )
-            loop_count += 1
-            if loop_count > 100:
-                QtWidgets.QMessageBox.warning(
-                    self,
-                    "Import All References",
-                    "Reference 匯入超過 100 次，可能有壞掉的 reference。",
-                )
-                break
+                    failed[f] = str(e).strip()
+        else:
+            QtWidgets.QMessageBox.warning(
+                self,
+                "Import All References",
+                "Reference 匯入超過 100 次，可能有壞掉的 reference。",
+            )
+        if failed:
+            QtWidgets.QMessageBox.warning(
+                self,
+                "Import All References",
+                "以下 reference 匯入失敗：\n"
+                + "\n".join(f"{f}: {e}" for f, e in failed.items()),
+            )
 
     def remove_all_namespaces(self):
         """
         移除所有非 shared/UI 的 namespace。
         """
-        namespaces = cmds.namespaceInfo(listOnlyNamespaces=True, recurse=True)
+        cmds.namespace(set=":")
+        namespaces = [
+            ns
+            for ns in cmds.namespaceInfo(listOnlyNamespaces=True, recurse=True)
+            if ns not in ("shared", "UI")
+        ]
         if not namespaces:
             QtWidgets.QMessageBox.information(
                 self, "Remove All Namespaces", "沒有可移除的 namespace。"
@@ -113,14 +127,12 @@ class System_Tab(QtWidgets.QWidget):
             return
         namespaces = sorted(namespaces, key=lambda x: x.count(':'), reverse=True)
         for ns in namespaces:
-            if ns != "shared" and ns != "UI":
-                try:
-                    cmds.namespace(set=":")
-                    cmds.namespace(rm=ns, mnr=1)
-                except Exception as e:
-                    QtWidgets.QMessageBox.warning(
-                        self, "Remove All Namespaces", f"移除 {ns} 失敗: {e}"
-                    )
+            try:
+                cmds.namespace(rm=ns, mnr=1)
+            except Exception as e:
+                QtWidgets.QMessageBox.warning(
+                    self, "Remove All Namespaces", f"移除 {ns} 失敗: {e}"
+                )
 
 
 class FontStyle_Dialog(QtWidgets.QDialog):

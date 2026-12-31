@@ -1,6 +1,6 @@
 # Maya Tools
 
-Autodesk Maya 用的 Python 工具集。一個 PySide2 主視窗加上分頁式的功能（System / USD），核心邏輯抽離到 `utils/`，可在無 UI 環境（mayapy、batch、外部腳本）直接呼叫。
+Autodesk Maya 用的 Python 工具集。一個 PySide 主視窗加上分頁式的功能（System / USD），核心邏輯抽離到 `utils/`，可在無 UI 環境（mayapy、batch、外部腳本）直接呼叫。
 
 ## 目錄結構
 
@@ -14,7 +14,7 @@ MAYA/
         ├── tabs/                UI 分頁
         │   ├── system_tab.py    System tab：Script Editor 字型、Parent Shape、Import References、Remove Namespaces
         │   └── usd_tab.py       USD tab：SkelRoot、USD Preview Shader、Materials Assignment 匯出
-        └── utils/               純邏輯函式 / 類別，不依賴 PySide2
+        └── utils/               純邏輯函式 / 類別，不依賴 PySide
             ├── character_usd_split.py
             ├── compare_bindposes.py
             ├── materials_assignment.py
@@ -103,8 +103,8 @@ sys.path.append(r"<path-to-repo>/MAYA/scripts/python")
 | 按鈕 | 功能 |
 | --- | --- |
 | Change Script Editor Font Style | 透過 styleSheet 變更 Script Editor 字型與大小，支援 Maya 2020/2022+ 兩種選擇器 |
-| Parent Shape | 將第一個選取物件的 shape parent 到第二個物件下（`-r -s`），若原 transform 因此變空會自動刪除 |
-| Import All References | 反覆 import scene reference，最多 100 圈防止無窮迴圈 |
+| Parent Shape | 將第一個選取物件的 shape parent 到第二個物件下（`-r -s`），若原 transform 因此變空（沒有任何子節點）會自動刪除 |
+| Import All References | 反覆 import scene reference，最多 100 圈防止無窮迴圈；匯入失敗的（例如未載入）不重試，最後一次列出 |
 | Remove All Namespaces | 依深度由深至淺移除，跳過 `shared` 與 `UI` |
 
 ### USD tab（`tabs/usd_tab.py`）
@@ -117,7 +117,7 @@ sys.path.append(r"<path-to-repo>/MAYA/scripts/python")
 
 ## utils（無 UI 依賴）
 
-下列模組可在 mayapy 或任何 Maya Python 環境直接 import，不需要 PySide2 或主視窗。
+下列模組可在 mayapy 或任何 Maya Python 環境直接 import，不需要 PySide 或主視窗。
 
 ### `usd_attrs`
 
@@ -146,7 +146,7 @@ if stage:
     stage.Export("D:/out/materials.usda")
 ```
 
-依據選定 DAG 物件下所有 shape 節點的材質指派，建構 in-memory `Usd.Stage` 並回傳。沒有 shape 子節點時回傳 `None`。
+依據選定 DAG 物件下所有 shape 節點的材質指派，建構 in-memory `Usd.Stage` 並回傳。沒有 shape 子節點時回傳 `None`。名稱中的 namespace 分隔符 `:` 會換成 `_`；面級指派寫成 `materialBind` family 的 `GeomSubset`。
 
 ### `usd_preview_shader`
 
@@ -163,7 +163,7 @@ shader = build_usd_preview_shader(
 )
 ```
 
-建立 `usdPreviewSurface` shader 與對應 `shadingGroup`，依字典逐通道連接 `file` 與 `place2dTexture`。支援通道：`diffuse`、`emissive`、`occlusion`、`opacity`、`ior`、`metallic`、`roughness`、`specular`、`normal`、`displacement`；未列在內部對應表的通道預設使用 `outColorR` 連到 shader 同名屬性。
+建立 `usdPreviewSurface` shader 與對應 `shadingGroup`，依字典逐通道連接 `file` 與 `place2dTexture`。支援通道：`diffuse`、`emissive`、`occlusion`、`opacity`、`ior`、`metallic`、`roughness`、`specular`、`normal`、`displacement`；未列在內部對應表的通道預設使用 `outColorR` 連到 shader 同名屬性。有 `specular` 貼圖時會開啟 `useSpecularWorkflow`。
 
 ### `compare_bindposes`
 
@@ -298,10 +298,20 @@ geo_path, skel_path, anim_path = split_character_usd("character.usd")
 
 ## 相依
 
-- Maya 2022 以上（Python 3、PySide2 / shiboken2）
+- Maya 2022 以上（Python 3；PySide6 / shiboken6，較舊版本使用 PySide2 / shiboken2）
 - `pxr.Usd`、`pxr.UsdGeom`、`pxr.UsdShade`、`pxr.Sdf`（Maya-USD plugin 內建）
 - `maya.api.OpenMaya`（Maya 內建 API 2.0）
 - `mayaUsd.ufe`、`mayaUsd_createStageWithNewLayer`（**僅** `usd_utils` 需要；Maya-USD plugin 內建）
+
+## 測試
+
+在 `MAYA/scripts/python` 下執行，需先把 pytest 裝進 mayapy：
+
+```shell
+mayapy -m pytest tests/test_maya_tools.py tests/test_character_usd_split.py
+```
+
+`test_character_usd_split.py` 只需要 `pxr`，也可以用裝了 `usd-core` 的一般 Python 執行。`test_maya_tools.py` 必須排在前面：它會啟動 Maya，之後 `pxr` 才能 import。
 
 ## 設計筆記
 

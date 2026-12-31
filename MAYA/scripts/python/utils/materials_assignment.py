@@ -40,7 +40,7 @@ def build_materials_assignment_stage(
     for i, mesh in enumerate(mesh_list):
         path = om_list.getDagPath(i).fullPathName()
         shaders, indices = mesh.getConnectedShaders(0)
-        prim = stage.OverridePrim(path.replace("|", "/"))
+        prim = stage.OverridePrim(path.replace("|", "/").replace(":", "_"))
         root_children = stage.GetPrimAtPath("/").GetAllChildren()
         if not root_children:
             continue
@@ -58,8 +58,13 @@ def build_materials_assignment_stage(
             usd_material = UsdShade.Material.Define(
                 stage, scope.GetPath().AppendChild(material_name)
             )
-            UsdShade.MaterialBindingAPI(prim).Bind(usd_material, materialPurpose=purpose)
+            UsdShade.MaterialBindingAPI.Apply(prim).Bind(
+                usd_material, materialPurpose=purpose
+            )
         elif len(shaders) > 1:
+            UsdShade.MaterialBindingAPI(prim).SetMaterialBindSubsetsFamilyType(
+                UsdGeom.Tokens.nonOverlapping
+            )
             shading_group_names = [om.MFnDependencyNode(x).name() for x in shaders]
             for shader_index, shading_group_name in enumerate(shading_group_names):
                 material_conns = cmds.listConnections(
@@ -72,6 +77,7 @@ def build_materials_assignment_stage(
                     stage, prim.GetPath().AppendChild(material_name)
                 )
                 geom_subset.CreateElementTypeAttr("face")
+                geom_subset.CreateFamilyNameAttr(UsdShade.Tokens.materialBind)
                 geom_subset.CreateIndicesAttr(
                     [
                         face_idx
@@ -82,7 +88,7 @@ def build_materials_assignment_stage(
                 usd_material = UsdShade.Material.Define(
                     stage, scope.GetPath().AppendChild(material_name)
                 )
-                UsdShade.MaterialBindingAPI(geom_subset).Bind(
+                UsdShade.MaterialBindingAPI.Apply(geom_subset.GetPrim()).Bind(
                     usd_material, materialPurpose=purpose
                 )
 

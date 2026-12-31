@@ -13,27 +13,13 @@ def compare_dagpose_nodes(pose_nodes=None, tolerance=1e-5):
     joint_matrices = {}
     
     for pose in pose_nodes:
-        members = cmds.dagPose(pose, query=True, members=True)
-        if not members:
-            continue
+        # members[i] 與 worldMatrix[i] 使用相同索引；回傳為 [members plug, 成員, ...]
+        connections = cmds.listConnections(
+            f"{pose}.members", connections=True, source=True, destination=False
+        ) or []
 
-        for member in members:
-            if not cmds.objExists(member):
-                continue
-
-            # 查詢該成員實際連接到 dagPose.worldMatrix 的索引
-            connections = cmds.listConnections(
-                f"{member}.worldMatrix[0]", plugs=True, destination=True
-            ) or []
-            conn_index = None
-            for conn in connections:
-                if f"{pose}.worldMatrix[" in conn:
-                    conn_index = int(conn.split('[')[-1].split(']')[0])
-                    break
-
-            if conn_index is None:
-                continue
-
+        for plug, member in zip(connections[::2], connections[1::2]):
+            conn_index = int(plug.split('[')[-1].split(']')[0])
             try:
                 matrix = cmds.getAttr(f"{pose}.worldMatrix[{conn_index}]")
             except RuntimeError as exc:
@@ -90,7 +76,7 @@ def compare_skincluster_bindposes(skin_clusters=None, tolerance=1e-5):
             connections = cmds.listConnections(f"{inf}.worldMatrix[0]", plugs=True, destination=True) or []
             conn_index = None
             for conn in connections:
-                if f"{sc}.matrix[" in conn:
+                if conn.startswith(f"{sc}.matrix["):
                     conn_index = int(conn.split('[')[-1].split(']')[0])
                     break
             

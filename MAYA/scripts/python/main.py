@@ -2,8 +2,12 @@ from maya import OpenMayaUI as omui
 from tabs.usd_tab import USD_Tab
 from tabs.system_tab import System_Tab
 
-from PySide2 import QtWidgets, QtGui, QtCore
-from shiboken2 import wrapInstance
+try:
+    from PySide6 import QtWidgets, QtGui, QtCore
+    from shiboken6 import wrapInstance
+except ImportError:
+    from PySide2 import QtWidgets, QtGui, QtCore
+    from shiboken2 import wrapInstance
 
 
 class MainWin(QtWidgets.QMainWindow):

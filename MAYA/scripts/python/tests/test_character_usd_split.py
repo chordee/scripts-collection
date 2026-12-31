@@ -4,13 +4,14 @@ Pure ``pxr`` — no Maya session required. Run under hython or any Python
 with ``pxr`` (``pip install usd-core``) available.
 """
 
+import itertools
 import os
 
 import pytest
 
 pytest.importorskip("pxr")
 
-from pxr import Gf, Sdf, Usd, UsdGeom, UsdSkel, Vt
+from pxr import Gf, Sdf, Usd, UsdGeom, UsdShade, UsdSkel, Vt
 
 from utils.character_usd_split import (
     _discover_bindings,
@@ -393,7 +394,8 @@ def test_write_skel_layer_copies_joints_mapper_and_skinning_method(tmp_path):
     stage = _build_character_stage(str(tmp_path / "character.usda"))
     mesh_binding = UsdSkel.BindingAPI(stage.GetPrimAtPath("/Character/Geom/box"))
     mesh_binding.CreateJointsAttr(Vt.TokenArray(["root/child"]))
-    mesh_binding.CreateSkinningMethodAttr(UsdSkel.Tokens.dualQuaternion)
+    mesh_binding.GetPrim().CreateAttribute(
+        "primvars:skel:skinningMethod", Sdf.ValueTypeNames.Token, False, Sdf.VariabilityUniform).Set("dualQuaternion")
     stage.GetRootLayer().Save()
     bindings = _discover_bindings(stage)
     skel_path = str(tmp_path / "character_skel.usd")
@@ -403,7 +405,7 @@ def test_write_skel_layer_copies_joints_mapper_and_skinning_method(tmp_path):
     skel_stage = Usd.Stage.Open(skel_path)
     out_binding = UsdSkel.BindingAPI(skel_stage.GetPrimAtPath("/Character/Geom/box"))
     assert list(out_binding.GetJointsAttr().Get()) == ["root/child"]
-    assert out_binding.GetSkinningMethodAttr().Get() == UsdSkel.Tokens.dualQuaternion
+    assert out_binding.GetPrim().GetAttribute("primvars:skel:skinningMethod").Get() == "dualQuaternion"
 
 
 def test_write_anim_layer_is_standalone_with_correct_time_samples(tmp_path):
@@ -523,6 +525,27 @@ def test_split_character_usd_sublayered_together_actually_animates(tmp_path):
     transforms_at_1 = skel_query.ComputeJointSkelTransforms(1.0)
     transforms_at_2 = skel_query.ComputeJointSkelTransforms(2.0)
     assert transforms_at_1 != transforms_at_2
+
+
+@pytest.mark.parametrize("order", list(itertools.permutations(range(3))))
+def test_split_character_usd_is_skinned_in_any_sublayer_order(tmp_path, order):
+    src_path = str(tmp_path / "character.usda")
+    stage = _build_character_stage(src_path)
+    UsdShade.MaterialBindingAPI.Apply(stage.GetPrimAtPath("/Character/Geom/box"))
+    stage.GetRootLayer().Save()
+
+    outputs = split_character_usd(src_path)
+    composed = Usd.Stage.CreateInMemory()
+    composed.GetRootLayer().subLayerPaths = [outputs[i] for i in order]
+
+    mesh_prim = composed.GetPrimAtPath("/Character/Geom/box")
+    assert mesh_prim.HasAPI(UsdSkel.BindingAPI)
+    assert mesh_prim.HasAPI(UsdShade.MaterialBindingAPI)
+    cache = UsdSkel.Cache()
+    skel_root = UsdSkel.Root(composed.GetPrimAtPath("/Character"))
+    cache.Populate(skel_root, Usd.PrimDefaultPredicate)
+    bindings = cache.ComputeSkelBindings(skel_root, Usd.PrimDefaultPredicate)
+    assert [len(b.GetSkinningTargets()) for b in bindings] == [1]
 
 
 def test_split_character_usd_hide_and_guide_flags_end_to_end(tmp_path):

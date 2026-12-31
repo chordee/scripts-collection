@@ -33,6 +33,9 @@ def build_usd_preview_shader(name, textures):
     shader = cmds.shadingNode("usdPreviewSurface", **create_shader_args)
     shader_sg = cmds.sets(**create_sg_args)
     cmds.connectAttr(shader + ".outColor", shader_sg + ".surfaceShader")
+    if textures.get("specular"):
+        # specularColor 只在 specular workflow 下有作用
+        cmds.setAttr(shader + ".useSpecularWorkflow", True)
 
     for channel, file_path in textures.items():
         if not file_path:

@@ -153,6 +153,17 @@ def _write_geo_layer(
             if prop_name.startswith("primvars:skel:") or prop_name.startswith("skel:"):
                 prim.RemoveProperty(prop_name)
 
+    # As a prepend, since the explicit list of a flattened stage and the delete
+    # that RemoveAPI() leaves would both hide the SkelBindingAPI of a skel.usd
+    # composed below this file.
+    for prim in geo_stage.TraverseAll():
+        if not prim.HasAuthoredMetadata("apiSchemas"):
+            continue
+        schemas = prim.GetMetadata("apiSchemas").ApplyOperations([])
+        prim.ClearMetadata("apiSchemas")
+        if schemas:
+            prim.SetMetadata("apiSchemas", Sdf.TokenListOp.Create(prependedItems=schemas))
+
     if hide_curves or curves_purpose_guide:
         for prim in geo_stage.Traverse():
             if not (prim.IsA(UsdGeom.BasisCurves) or prim.IsA(UsdGeom.NurbsCurves)):
@@ -314,9 +325,13 @@ def _write_skel_layer(
             # Defaults to classicLinear if unauthored -- dualQuaternion (or
             # any non-default method) produces visibly different results
             # around twisting joints, so it must be copied explicitly.
-            skinning_method_attr = src_mesh_binding.GetSkinningMethodAttr()
-            if skinning_method_attr.HasAuthoredValue():
-                over_binding.CreateSkinningMethodAttr(skinning_method_attr.Get())
+            # By name, as BindingAPI has no accessor for it in Maya 2023's USD.
+            skinning_method_attr = src_mesh_binding.GetPrim().GetAttribute(
+                "primvars:skel:skinningMethod")
+            if skinning_method_attr and skinning_method_attr.HasAuthoredValue():
+                over_binding.GetPrim().CreateAttribute(
+                    skinning_method_attr.GetName(), Sdf.ValueTypeNames.Token,
+                    False, Sdf.VariabilityUniform).Set(skinning_method_attr.Get())
 
             over_binding.CreateSkeletonRel().SetTargets([binding.skeleton_path])
 
