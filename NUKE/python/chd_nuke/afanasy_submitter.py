@@ -583,6 +583,7 @@ def show():
     dialog_class = _create_dialog_class(QtWidgets, QtCore, nuke)
     _dialog = dialog_class(parent=_main_window(QtWidgets))
     _dialog.setWindowFlags(QtCore.Qt.WindowType.Window)
+    _dialog.setAttribute(QtCore.Qt.WidgetAttribute.WA_DeleteOnClose)
 
     _dialog.show()
     _dialog.raise_()

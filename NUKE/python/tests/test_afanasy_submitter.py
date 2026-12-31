@@ -600,6 +600,17 @@ class DialogTests(unittest.TestCase):
         self.assertEqual(second.job_name_edit.text(), "other_v002")
         self.assertEqual(second.frame_start_spin.value(), 5)
 
+    def test_replaced_windows_do_not_pile_up_in_the_main_window(self):
+        from chd_nuke import afanasy_submitter
+        QtWidgets, QtCore = _qt()
+        main_window = QtWidgets.QWidget()
+        with mock.patch.dict(sys.modules, {"nuke": make_nuke()}), \
+                mock.patch.object(afanasy_submitter, "_main_window", return_value=main_window):
+            windows = [afanasy_submitter.show() for _ in range(3)]
+        self.addCleanup(windows[-1].close)
+        QtCore.QCoreApplication.sendPostedEvents(None, QtCore.QEvent.Type.DeferredDelete)
+        self.assertEqual(main_window.children(), [windows[-1]])
+
     def test_submit_reports_validation_errors(self):
         nuke = make_nuke()
         dialog = self.make_dialog(nuke)
