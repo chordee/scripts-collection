@@ -297,6 +297,18 @@ def test_get_all_layers_in_layer_uses_the_variables_of_a_referenced_layer(tmp_pa
     assert missing == []
 
 
+def test_get_all_layers_in_layer_continues_past_an_expression_that_is_not_a_string(tmp_path):
+    Sdf.Layer.CreateNew(str(tmp_path / "leaf.usda")).Save(False)
+    root = Sdf.Layer.CreateNew(str(tmp_path / "root.usda"))
+    root.expressionVariables = {"N": 1}
+    root.subLayerPaths = ["`${N}`", "./leaf.usda"]
+    root.Save(False)
+
+    found, missing = get_all_layers_in_layer(root.realPath, report_missing=True)
+    assert "leaf.usda" in [Path(p).name for p in found]
+    assert len(missing) == 1
+
+
 def test_get_all_layers_in_layer_handles_missing_file(tmp_path):
     assert get_all_layers_in_layer(str(tmp_path / "nonexistent.usda")) == []
 

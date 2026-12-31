@@ -162,6 +162,11 @@ def generate_topology(
     # Flattening moves the contents of an instance to a prototype outside
     # clip_primpath, and value clips do not reach into instances anyway.
     src_stage.SetEditTarget(src_stage.GetSessionLayer())
+    for path in src_root.GetPath().GetPrefixes():
+        prim = src_stage.GetPrimAtPath(path)
+        if prim.IsInstance():
+            prim.SetInstanceable(False)
+    src_root = src_stage.GetPrimAtPath(clip_primpath)
     while instances := [prim for prim in Usd.PrimRange(src_root) if prim.IsInstance()]:
         for prim in instances:
             prim.SetInstanceable(False)

@@ -213,7 +213,8 @@ def test_stitched_mesh_keeps_interpolation_schemas_and_stage_units(tmp_path, mes
     assert UsdGeom.GetStageMetersPerUnit(stage) == 1.0
 
 
-def test_generate_topology_keeps_the_contents_of_instances(tmp_path):
+@pytest.mark.parametrize("clip_primpath", ["/World", "/World/Copy", "/World/Copy/Mesh"])
+def test_generate_topology_keeps_the_contents_of_instances(tmp_path, clip_primpath):
     source = str(tmp_path / "frame.usda")
     stage = Usd.Stage.CreateNew(source)
     UsdGeom.Mesh.Define(stage, "/Library/Asset/Mesh")
@@ -223,7 +224,7 @@ def test_generate_topology_keeps_the_contents_of_instances(tmp_path):
     stage.GetRootLayer().Save()
 
     out = str(tmp_path / "topology.usda")
-    generate_topology(source, "/World", out)
+    generate_topology(source, clip_primpath, out)
     topology = Usd.Stage.Open(out)
     assert topology.GetPrimAtPath("/World/Copy/Mesh").GetTypeName() == "Mesh"
     assert topology.GetCompositionErrors() == []

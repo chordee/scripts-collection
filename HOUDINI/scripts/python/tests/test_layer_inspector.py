@@ -289,6 +289,14 @@ def test_unresolved_sublayers_without_a_session_layer(tmp_path):
         root.subLayerPaths[0]]
 
 
+def test_unresolved_sublayers_reports_an_expression_that_is_not_a_string(tmp_path):
+    root = Sdf.Layer.CreateNew(str(tmp_path / "root.usda"))
+    root.expressionVariables = {"N": 1}
+    root.subLayerPaths.append("`${N}`")
+    missing = LayerInspector(Usd.Stage.Open(root)).unresolved_sublayers()
+    assert [d["subLayerPath"] for d in missing] == ["`${N}`"]
+
+
 def test_unresolved_sublayers_empty_when_all_resolve(tmp_path):
     stage, _, _ = _stage_with_sublayer(tmp_path)
     inspector = LayerInspector(stage)

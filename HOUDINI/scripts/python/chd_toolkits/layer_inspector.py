@@ -26,7 +26,8 @@ def evaluate_asset_path(path: str, variables: dict) -> str:
     """Resolve a variable expression such as `"${PROJECT_ROOT}/a.usd"`; other paths pass through."""
     if not Sdf.VariableExpression.IsExpression(path):
         return path
-    return Sdf.VariableExpression(path).Evaluate(variables).value or path
+    value = Sdf.VariableExpression(path).Evaluate(variables).value
+    return value if value and isinstance(value, str) else path
 
 
 def iter_dependencies(
