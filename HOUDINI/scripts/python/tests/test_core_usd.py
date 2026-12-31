@@ -817,3 +817,26 @@ def test_set_prim_transform_rejects_invalid_inputs():
     xform = UsdGeom.Xform.Define(stage, "/Geo")
     with pytest.raises(TypeError, match="Cannot convert"):
         set_prim_transform(xform, "invalid_matrix")
+
+
+def test_get_all_layers_follows_a_shared_layer_once_per_variable_set(tmp_path):
+    for name in ("leafA.usda", "leafB.usda"):
+        Sdf.Layer.CreateNew(str(tmp_path / name)).Save()
+    mid = Sdf.Layer.CreateNew(str(tmp_path / "mid.usda"))
+    mid.subLayerPaths.append('`"./${LEAF}.usda"`')
+    mid.Save()
+    root = Usd.Stage.CreateNew(str(tmp_path / "root.usda"))
+    for name in ("A", "B"):
+        asset = Sdf.Layer.CreateNew(str(tmp_path / f"asset{name}.usda"))
+        asset.expressionVariables = {"LEAF": "leaf" + name}
+        asset.subLayerPaths.append("./mid.usda")
+        # Back to the root: the walk has to end on a cycle.
+        Sdf.CreatePrimInLayer(asset, "/Back").referenceList.Prepend(Sdf.Reference("./root.usda", "/A"))
+        asset.Save()
+        root.DefinePrim("/" + name).GetReferences().AddReference(f"./asset{name}.usda", "/Asset")
+    root.Save()
+
+    found, missing = get_all_layers_in_layer(str(tmp_path / "root.usda"), report_missing=True)
+    assert sorted(Path(p).name for p in found) == [
+        "assetA.usda", "assetB.usda", "leafA.usda", "leafB.usda", "mid.usda"]
+    assert missing == []

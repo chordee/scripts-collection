@@ -229,6 +229,27 @@ def test_generate_topology_keeps_the_contents_of_instances(tmp_path):
     assert topology.GetCompositionErrors() == []
 
 
+@pytest.mark.parametrize("arc", ["instance", "reference", "sublayer"])
+def test_stitch_clips_rejects_a_prim_the_clip_files_only_compose(tmp_path, arc):
+    """Value clips read the clip file alone, so the result would have no animation."""
+    source = Usd.Stage.CreateNew(str(tmp_path / "source.usda"))
+    UsdGeom.Mesh.Define(source, "/World/Copy/Mesh").CreatePointsAttr().Set([(0, 0, 1)], 1)
+    source.Save()
+    clip = Usd.Stage.CreateNew(str(tmp_path / "clip.0001.usda"))
+    if arc == "sublayer":
+        clip.GetRootLayer().subLayerPaths = ["./source.usda"]
+    else:
+        copy = clip.DefinePrim("/World/Copy")
+        copy.GetReferences().AddReference("./source.usda", "/World/Copy")
+        copy.SetInstanceable(arc == "instance")
+    clip.Save()
+
+    out = tmp_path / "out.usda"
+    with pytest.raises(ValueError, match="/World/Copy/Mesh"):
+        stitch_clips(str(tmp_path / "clip.{frame:04d}.usda"), "/World/Copy/Mesh", str(out), (1, 1))
+    assert not out.exists()
+
+
 def test_stitch_clips_relative_template_survives_another_working_directory(
         tmp_path, mesh_sequence, monkeypatch):
     out = str(tmp_path / "out" / "stitched.usda")

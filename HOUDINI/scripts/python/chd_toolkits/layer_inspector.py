@@ -12,7 +12,7 @@ the default) — with ``resolve_nodes=False`` this module needs only ``pxr``.
 
 import json
 from pathlib import Path
-from typing import Optional, Union
+from typing import Callable, Iterator, Optional, Tuple, Union
 
 from pxr import Sdf, Usd
 
@@ -27,6 +27,35 @@ def evaluate_asset_path(path: str, variables: dict) -> str:
     if not Sdf.VariableExpression.IsExpression(path):
         return path
     return Sdf.VariableExpression(path).Evaluate(variables).value or path
+
+
+def iter_dependencies(
+    layer: Sdf.Layer,
+    variables: dict,
+    open_layer: Callable = Sdf.Layer.FindOrOpen,
+    _visited: Optional[set] = None,
+) -> Iterator[Tuple[str, Optional[Sdf.Layer], dict]]:
+    """Yield ``(path, layer, variables)`` for every composition dependency below ``layer``.
+
+    The yielded layer is None when ``open_layer`` does not return one, and
+    ``variables`` are the expression variables it is loaded with. Those can send
+    the same layer to different files, so it is walked once per set of them.
+    """
+    def visit_key(layer, variables):
+        return layer.realPath or layer.identifier, repr(sorted(variables.items()))
+
+    visited = set() if _visited is None else _visited
+    visited.add(visit_key(layer, variables))
+    for dep in layer.GetCompositionAssetDependencies():
+        path = layer.ComputeAbsolutePath(evaluate_asset_path(dep, variables))
+        target = open_layer(path)
+        target_variables = variables
+        if target is not None and dep not in layer.subLayerPaths:
+            # A referenced layer adds its own variables; the referencing side wins.
+            target_variables = {**target.expressionVariables, **variables}
+        yield path, target, target_variables
+        if target is not None and visit_key(target, target_variables) not in visited:
+            yield from iter_dependencies(target, target_variables, open_layer, visited)
 
 
 def _jsonify(value):
@@ -133,26 +162,43 @@ class LayerInspector:
         found, _ = self._node_paths([node_id])
         return found[0] if found else None
 
+    def _variable_environments(self) -> dict:
+        """Every set of expression variables each layer is loaded with, by layer identifier."""
+        root, session = self.stage.GetRootLayer(), self.stage.GetSessionLayer()
+        stage_variables = {
+            **root.expressionVariables,
+            **(session.expressionVariables if session else {}),
+        }
+        environments: dict = {}
+        # Value clips are not composition dependencies, so they are only in layers().
+        for start in filter(None, [root, session, *self.layers()]):
+            if start.identifier in environments:
+                continue
+            variables = {**start.expressionVariables, **stage_variables}
+            environments[start.identifier] = [variables]
+            for _, layer, variables in iter_dependencies(start, variables, Sdf.Layer.Find):
+                if layer is not None:
+                    environments.setdefault(layer.identifier, []).append(variables)
+        return environments
+
     def unresolved_sublayers(self) -> list:
         """Sublayer paths that a layer declares but can't actually be resolved (usually a missing file).
 
         Scans the same layers :meth:`layers` reports, so a layer pulled in by a
         reference, payload, or clip is checked too — not just the local stack.
         """
-        stage_variables = {
-            **self.stage.GetRootLayer().expressionVariables,
-            **self.stage.GetSessionLayer().expressionVariables,
-        }
-        missing: list = []
-        for parent in self.layers():
-            variables = {**parent.expressionVariables, **stage_variables}
-            for sublayer_path in parent.subLayerPaths:
-                evaluated = evaluate_asset_path(sublayer_path, variables)
-                if Sdf.Layer.FindRelativeToLayer(parent, evaluated) is None:
-                    missing.append(
-                        {"parent": parent.identifier, "subLayerPath": sublayer_path}
-                    )
-        return missing
+        declared = [(layer, path) for layer in self.layers() for path in layer.subLayerPaths]
+        environments = {}
+        if any(Sdf.VariableExpression.IsExpression(path) for _, path in declared):
+            environments = self._variable_environments()
+        return [
+            {"parent": parent.identifier, "subLayerPath": path}
+            for parent, path in declared
+            if any(
+                Sdf.Layer.FindRelativeToLayer(parent, evaluate_asset_path(path, variables)) is None
+                for variables in environments.get(parent.identifier, [{}])
+            )
+        ]
 
     # ---------- describe ----------
 

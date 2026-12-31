@@ -538,7 +538,7 @@ stitch_clips(
 | `scene_range` | `None` | 場景時間軸範圍；`None` 等於 `frame_range` |
 | `loop` | `False` | scene_range 比 frame_range 長時迴圈延伸 |
 | `clip_set` | `"default"` | clip set 名稱 |
-| `clip_primpath` | `None` | clip 檔案內的 prim 路徑；`None` 等於 `primpath` |
+| `clip_primpath` | `None` | clip 檔案內的 prim 路徑；`None` 等於 `primpath`。必須直接寫在 clip 檔裡：來自 instance、reference 或 sublayer 的 prim，value clip 讀不到，會拋出 `ValueError` |
 | `strict` | `False` | 任一 frame 檔案缺失即 raise `FileNotFoundError` |
 | `gen_topology` / `gen_manifest` | `True` | 是否自動產生 topology / manifest |
 | `probe_frame` | `None` | 生成 topology / manifest 的 frame；`None` 用 `frame_range` 起點 |

@@ -330,6 +330,14 @@ def stitch_clips(
             )
         print(f"[INFO] Probe frame  : {probe_frame} (default — first frame)")
 
+    src = Usd.Stage.Open(probe_path)
+    if src.GetPrimAtPath(clip_primpath) and not src.GetRootLayer().GetPrimAtPath(clip_primpath):
+        raise ValueError(
+            f"{clip_primpath} is not authored in {probe_path} itself; it comes from an "
+            "instance, reference or sublayer. Value clips only read the clip file, so "
+            "the result would have no animation. Flatten the clip files first."
+        )
+
     # --- 4. Auto-detect animated child prims ---
     if auto_detect_prim:
         target_primpaths = find_all_animated_prims(probe_path, clip_primpath)
@@ -357,7 +365,6 @@ def stitch_clips(
     stage.SetStartTimeCode(scene_frames[0])
     stage.SetEndTimeCode(scene_frames[-1])
 
-    src = Usd.Stage.Open(probe_path)
     UsdGeom.SetStageUpAxis(stage, UsdGeom.GetStageUpAxis(src))
     UsdGeom.SetStageMetersPerUnit(stage, UsdGeom.GetStageMetersPerUnit(src))
 

@@ -10,7 +10,7 @@ import numpy as np
 import hou
 from pxr import Gf, Sdf, Usd, UsdGeom, UsdShade, UsdVol
 
-from .layer_inspector import evaluate_asset_path
+from .layer_inspector import iter_dependencies
 
 
 # ---------------------------------------------------------------------------
@@ -544,30 +544,17 @@ def get_all_layers_in_layer(
     if main_layer is None:
         return ([], []) if report_missing else []
 
-    root_key = main_layer.realPath or main_layer.identifier
     found: List[str] = []
     missing: List[str] = []
-    visited = {root_key}
-
-    def walk(layer: Sdf.Layer, variables: dict) -> None:
-        deps = layer.GetCompositionAssetDependencies()
-        for dep in deps:
-            abs_path = layer.ComputeAbsolutePath(evaluate_asset_path(dep, variables))
-            sub = Sdf.Layer.FindOrOpen(abs_path)
-            dep_key = sub.realPath if (sub is not None and sub.realPath) else abs_path
-            if dep_key in visited:
-                continue
-            visited.add(dep_key)
-            found.append(dep_key)
-            if sub is None:
-                missing.append(dep_key)
-            elif dep in layer.subLayerPaths:
-                walk(sub, variables)
-            else:
-                # A referenced layer adds its own variables; the referencing side wins.
-                walk(sub, {**sub.expressionVariables, **variables})
-
-    walk(main_layer, dict(main_layer.expressionVariables))
+    seen = {main_layer.realPath or main_layer.identifier}
+    for path, sub, _ in iter_dependencies(main_layer, dict(main_layer.expressionVariables)):
+        dep_key = sub.realPath if (sub is not None and sub.realPath) else path
+        if dep_key in seen:
+            continue
+        seen.add(dep_key)
+        found.append(dep_key)
+        if sub is None:
+            missing.append(dep_key)
     return (found, missing) if report_missing else found
 
 

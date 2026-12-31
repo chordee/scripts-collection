@@ -32,11 +32,15 @@ def _get_frame_num(frame_data: Dict[str, Any]) -> int:
     return int(numbers[-1]) if numbers else 0
 
 
-def _focal_ratio(intrinsics: Dict[str, Any]) -> float:
-    """Focal length divided by image width."""
-    if "fl_x" not in intrinsics and "camera_angle_x" in intrinsics:
-        return 0.5 / math.tan(0.5 * float(intrinsics["camera_angle_x"]))
-    return float(intrinsics.get("fl_x", 1000)) / float(intrinsics.get("w", 1920))
+def _focal_ratio(shared: Dict[str, Any], frame_data: Dict[str, Any]) -> float:
+    """Focal length divided by image width; the frame's own values win."""
+    width = float(frame_data.get("w", shared.get("w", 1920)))
+    for intrinsics in (frame_data, shared):
+        if "fl_x" in intrinsics:
+            return float(intrinsics["fl_x"]) / width
+        if "camera_angle_x" in intrinsics:
+            return 0.5 / math.tan(0.5 * float(intrinsics["camera_angle_x"]))
+    return 1000 / width
 
 
 def _closest_rotates(rotates: Sequence[float], previous: Sequence[float]) -> Tuple[float, ...]:
@@ -94,7 +98,7 @@ def create_animated_camera(
     first = {**data, **frames[0]}
     img_w = float(first.get("w", 1920))
     img_h = float(first.get("h", 1080))
-    focals = [_focal_ratio({**data, **frame_data}) * aperture_width for frame_data in frames]
+    focals = [_focal_ratio(data, frame_data) * aperture_width for frame_data in frames]
     channels = ["tx", "ty", "tz", "rx", "ry", "rz"]
     if len(set(focals)) > 1:
         channels.append("focal")

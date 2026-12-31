@@ -106,6 +106,15 @@ def test_focal_length_from_camera_angle_x(tmp_path):
     assert create_animated_camera(json_path).parm("focal").eval() == pytest.approx(50.0)
 
 
+def test_per_frame_camera_angle_wins_over_the_shared_focal_length(tmp_path):
+    json_path = _write_frames(
+        tmp_path / "t.json",
+        [{"file_path": "f_1.png", "camera_angle_x": math.pi / 2}, {"file_path": "f_2.png"}],
+        w=2000, h=1000, fl_x=2000)
+    cam = create_animated_camera(json_path)
+    assert [cam.parm("focal").evalAtFrame(f) for f in (1, 2)] == pytest.approx([18.0, 36.0])
+
+
 def test_per_frame_intrinsics_animate_the_focal_length(tmp_path):
     json_path = _write_frames(
         tmp_path / "t.json",
