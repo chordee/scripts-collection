@@ -1,7 +1,6 @@
 from PySide2 import QtWidgets, QtCore
 from maya import cmds
 
-from utils.arnold_to_usd import MtoaShadersToUSD
 from utils.materials_assignment import (
     DEFAULT_SCOPE_NAME,
     build_materials_assignment_stage,
@@ -38,13 +37,9 @@ class USD_Tab(QtWidgets.QWidget):
         self.export_materials_assignment_btn = QtWidgets.QPushButton(
             "Export Materials Assignment"
         )
-        self.export_arnold_materials_btn = QtWidgets.QPushButton(
-            "Export Selection Arnold Materials"
-        )
         self.buttons_layout.addWidget(self.create_skelroot_btn)
         self.buttons_layout.addWidget(self.create_usd_preview_shader_btn)
         self.buttons_layout.addWidget(self.export_materials_assignment_btn)
-        self.buttons_layout.addWidget(self.export_arnold_materials_btn)
 
         self.create_skelroot_btn.clicked.connect(self.create_skelroot_action)
         self.create_usd_preview_shader_btn.clicked.connect(
@@ -52,9 +47,6 @@ class USD_Tab(QtWidgets.QWidget):
         )
         self.export_materials_assignment_btn.clicked.connect(
             self.export_materials_assignment
-        )
-        self.export_arnold_materials_btn.clicked.connect(
-            self.export_selection_arnold_materials
         )
 
         self.main_layout.setAlignment(QtCore.Qt.AlignTop)
@@ -109,21 +101,6 @@ class USD_Tab(QtWidgets.QWidget):
         if not filenames:
             return
         stage.Export(filenames[0])
-
-    def export_selection_arnold_materials(self):
-        """
-        將選取物件的 Arnold 材質匯出為 USD。
-        """
-        sel = cmds.ls(sl=True)
-        if not sel:
-            cmds.warning("Nothing selected.")
-            return
-        obj = sel[0]
-        filenames = cmds.fileDialog2(fm=0, fileFilter=USD_FILE_FILTER)
-        if not filenames:
-            return
-        exporter = MtoaShadersToUSD(filenames[0], obj)
-        exporter.exportUSD()
 
 
 class Build_USD_Preview_Shader(QtWidgets.QDialog):

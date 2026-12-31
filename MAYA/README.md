@@ -13,9 +13,8 @@ MAYA/
         ├── main.py              入口，建立主視窗並注入 Maya main window
         ├── tabs/                UI 分頁
         │   ├── system_tab.py    System tab：Script Editor 字型、Parent Shape、Import References、Remove Namespaces
-        │   └── usd_tab.py       USD tab：SkelRoot、USD Preview Shader、Materials Assignment、Arnold Materials 匯出
+        │   └── usd_tab.py       USD tab：SkelRoot、USD Preview Shader、Materials Assignment 匯出
         └── utils/               純邏輯函式 / 類別，不依賴 PySide2
-            ├── arnold_to_usd.py
             ├── character_usd_split.py
             ├── compare_bindposes.py
             ├── materials_assignment.py
@@ -115,7 +114,6 @@ sys.path.append(r"<path-to-repo>/MAYA/scripts/python")
 | Create SkelRoot Attribute | 在選取物件加上 `USD_typeName = "SkelRoot"` 屬性（Maya-USD 匯出時識別 prim 型別） |
 | Build USD Preview Shader | 開啟對話框，依輸入通道路徑建立 `usdPreviewSurface` 與貼圖節點 |
 | Export Materials Assignment | 將選取 DAG 物件下所有 shape 的材質指派匯出為 USD |
-| Export Selection Arnold Materials | 透過 `arnoldExportAss` 匯出 Arnold shader graph 並轉為 USD scope 結構 |
 
 ## utils（無 UI 依賴）
 
@@ -166,17 +164,6 @@ shader = build_usd_preview_shader(
 ```
 
 建立 `usdPreviewSurface` shader 與對應 `shadingGroup`，依字典逐通道連接 `file` 與 `place2dTexture`。支援通道：`diffuse`、`emissive`、`occlusion`、`opacity`、`ior`、`metallic`、`roughness`、`specular`、`normal`、`displacement`；未列在內部對應表的通道預設使用 `outColorR` 連到 shader 同名屬性。
-
-### `arnold_to_usd`
-
-```python
-from utils.arnold_to_usd import MtoaShadersToUSD
-
-exporter = MtoaShadersToUSD("D:/out/shaders.usda", "|root|geo")
-exporter.exportUSD()
-```
-
-呼叫 `arnoldExportAss` 匯出 Arnold shader graph，再對 USD 做命名空間整理（將 shader 收進 `/Looks/shaders`）與連線修正。需要 Arnold for Maya（mtoa）。
 
 ### `compare_bindposes`
 
@@ -315,11 +302,9 @@ geo_path, skel_path, anim_path = split_character_usd("character.usd")
 - `pxr.Usd`、`pxr.UsdGeom`、`pxr.UsdShade`、`pxr.Sdf`（Maya-USD plugin 內建）
 - `maya.api.OpenMaya`（Maya 內建 API 2.0）
 - `mayaUsd.ufe`、`mayaUsd_createStageWithNewLayer`（**僅** `usd_utils` 需要；Maya-USD plugin 內建）
-- `mtoa`（**僅** `arnold_to_usd` 與 USD tab 的 Arnold 匯出按鈕需要）
 
 ## 設計筆記
 
 - **UI 與邏輯分離**：所有可重用的 Maya / USD 操作放在 `utils/`，`tabs/` 只負責收集 UI 輸入、開檔案對話框、呼叫 util，再做 export / select 等收尾。
 - **新增 tab**：在 `tabs/` 新增模組（建議命名 `<name>_tab.py`），class 繼承 `QtWidgets.QWidget`，再到 `main.py::MainWidget.initUI` 註冊。
 - **新增 util**：純邏輯放 `utils/`。如果跨 tab 共用，從 tab 端 import 即可，不必經由 `__init__.py` 重新匯出。
-- **`materials_assignment` 與 `arnold_to_usd` 的 `DEFAULT_SCOPE_NAME`** 各自定義，名稱皆為 USD 慣例 `"Looks"`，刻意不集中以降低跨模組相依。
