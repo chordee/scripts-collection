@@ -28,9 +28,9 @@ from maya import cmds
 
 cmds.loadPlugin("mayaUsdPlugin", quiet=True)
 
-from pxr import UsdGeom, UsdShade
+from pxr import Usd, UsdGeom, UsdShade, UsdSkel
 
-from tabs import system_tab
+from tabs import system_tab, usd_tab
 from utils.compare_bindposes import compare_dagpose_nodes, compare_skincluster_bindposes
 from utils.materials_assignment import build_materials_assignment_stage
 from utils.usd_preview_shader import build_usd_preview_shader
@@ -168,6 +168,35 @@ def test_materials_assignment_faces_are_material_bind_subsets():
         assert subset.GetPrim().HasAPI(UsdShade.MaterialBindingAPI)
         material, _ = UsdShade.MaterialBindingAPI(subset.GetPrim()).ComputeBoundMaterial()
         assert material.GetPath() == "/body/Looks/" + name
+
+
+def _click_export_materials(tmp_path):
+    cube = cmds.polyCube(name="body")[0]
+    _assign("skin", cube)
+    cmds.select(cube)
+    path = (tmp_path / "materials.usda").as_posix()
+    tab = usd_tab.USD_Tab()
+    with mock.patch.object(usd_tab.cmds, "fileDialog2", return_value=[path]):
+        tab.export_materials_assignment_btn.click()
+    return path
+
+
+def test_export_materials_button_writes_the_file(tmp_path):
+    stage = Usd.Stage.Open(_click_export_materials(tmp_path))
+    assert stage.GetPrimAtPath("/body/Looks/skin").IsA(UsdShade.Material)
+
+
+def test_exported_materials_over_a_character_keep_its_skinning(tmp_path):
+    character = Usd.Stage.CreateNew((tmp_path / "character.usda").as_posix())
+    UsdSkel.BindingAPI.Apply(UsdGeom.Mesh.Define(character, "/body/bodyShape").GetPrim())
+    character.Save()
+
+    composed = Usd.Stage.CreateInMemory()
+    composed.GetRootLayer().subLayerPaths = [
+        _click_export_materials(tmp_path), character.GetRootLayer().identifier]
+    prim = composed.GetPrimAtPath("/body/bodyShape")
+    assert prim.HasAPI(UsdShade.MaterialBindingAPI)
+    assert prim.HasAPI(UsdSkel.BindingAPI)
 
 
 @pytest.mark.parametrize("textures, enabled", [

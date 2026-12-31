@@ -48,8 +48,9 @@ class USD_Tab(QtWidgets.QWidget):
         self.create_usd_preview_shader_btn.clicked.connect(
             self.create_usd_preview_shader
         )
+        # PySide6 會把 clicked 的 checked 傳給第一個參數
         self.export_materials_assignment_btn.clicked.connect(
-            self.export_materials_assignment
+            lambda: self.export_materials_assignment()
         )
 
         self.main_layout.setAlignment(QtCore.Qt.AlignTop)
@@ -103,7 +104,8 @@ class USD_Tab(QtWidgets.QWidget):
         )
         if not filenames:
             return
-        stage.Export(filenames[0])
+        # stage.Export() 會把 apiSchemas 寫成 explicit list，蓋掉較弱 layer 的 SkelBindingAPI
+        stage.GetRootLayer().Export(filenames[0])
 
 
 class Build_USD_Preview_Shader(QtWidgets.QDialog):

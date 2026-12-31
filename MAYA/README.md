@@ -143,8 +143,10 @@ stage = build_materials_assignment_stage(
     asset_name="myAsset",
 )
 if stage:
-    stage.Export("D:/out/materials.usda")
+    stage.GetRootLayer().Export("D:/out/materials.usda")
 ```
+
+匯出時用 `stage.GetRootLayer().Export()`，不要用 `stage.Export()`：後者會把 `apiSchemas` 寫成 explicit list，材質檔疊在角色檔上面時會蓋掉 `SkelBindingAPI`，角色因此失去蒙皮。
 
 依據選定 DAG 物件下所有 shape 節點的材質指派，建構 in-memory `Usd.Stage` 並回傳。沒有 shape 子節點時回傳 `None`。名稱中的 namespace 分隔符 `:` 會換成 `_`；面級指派寫成 `materialBind` family 的 `GeomSubset`。
 
