@@ -6,6 +6,7 @@ Automatically configures OCIO nodes in RV pipelines:
 - RVLookPipelineGroup -> OCIOLook
 """
 
+import copy
 import os
 import sys
 from rv import commands
@@ -32,11 +33,18 @@ def _resolve_default_view(config, display):
 
 
 def _resolve_file_colorspace(config, media, attributes):
-    inspace = config.parseColorSpaceFromString(media) if media else ""
-    scene_linear = bool(media) and media.lower().endswith(SCENE_LINEAR_EXTENSIONS)
     # File rules arrived with config version 2; for an older config OCIO makes up
     # one that sends every file to the "default" role.
-    if not inspace and media and not scene_linear and config.getMajorVersion() >= 2:
+    has_file_rules = config.getMajorVersion() >= 2
+    parser = config
+    if has_file_rules and not config.isStrictParsingEnabled():
+        # Otherwise a name without a color space parses as the "default" role,
+        # and the file rules are never asked.
+        parser = copy.deepcopy(config)
+        parser.setStrictParsingEnabled(True)
+    inspace = parser.parseColorSpaceFromString(media) if media else ""
+    scene_linear = bool(media) and media.lower().endswith(SCENE_LINEAR_EXTENSIONS)
+    if not inspace and media and not scene_linear and has_file_rules:
         inspace = config.getColorSpaceFromFilepath(media)[0]
     if not inspace:
         # RV passes DEFAULT_FILE_COLORSPACE back when Active is toggled by hand,

@@ -22,7 +22,8 @@ class FakeColorSpace:
 
 class FakeConfig:
     def __init__(self, default_display="sRGB", default_view="ACES 1.0 - SDR Video", views=None, colorspaces=None,
-                 file_rules=None, major_version=2):
+                 file_rules=None, major_version=2, strict_parsing=True):
+        self.strict_parsing = strict_parsing
         self.file_rules = file_rules or {}
         self.major_version = major_version
         self.default_display = default_display
@@ -54,7 +55,14 @@ class FakeConfig:
     def parseColorSpaceFromString(self, media):
         if "acescg" in media.lower():
             return "ACEScg"
-        return ""
+        # OCIO answers with the "default" role unless parsing is strict.
+        return "" if self.strict_parsing else "ACES2065-1"
+
+    def isStrictParsingEnabled(self):
+        return self.strict_parsing
+
+    def setStrictParsingEnabled(self, enabled):
+        self.strict_parsing = enabled
 
 
 class TestRvOcioSetup(unittest.TestCase):
@@ -131,6 +139,16 @@ class TestRvOcioSetup(unittest.TestCase):
         for media, expected in (("ref.jpg", "sRGB"), ("daily.mov", "Rec709")):
             self.assertEqual(
                 self.setup_mod._resolve_file_colorspace(config, media, {"default_setting": "ACEScg"}), expected)
+
+    def test_file_rules_apply_when_the_config_does_not_parse_strictly(self):
+        config = FakeConfig(file_rules={".jpg": "sRGB"}, strict_parsing=False)
+        for media, expected in (("ref.jpg", "sRGB"), ("ref_acescg.jpg", "ACEScg"), ("beauty.exr", "ACEScg")):
+            self.assertEqual(self.setup_mod._resolve_file_colorspace(config, media, {}), expected)
+        self.assertFalse(config.isStrictParsingEnabled())
+
+    def test_version_1_config_keeps_its_own_fallback(self):
+        config = FakeConfig(major_version=1, strict_parsing=False)
+        self.assertEqual(self.setup_mod._resolve_file_colorspace(config, "ref.jpg", {}), "ACES2065-1")
 
     def test_exr_stays_acescg_even_when_a_file_rule_covers_it(self):
         # The built-in ACES configs map *.exr to ACES2065-1.
