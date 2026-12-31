@@ -10,7 +10,7 @@ import pytest
 
 # Skip the whole file if pxr is missing (plain Python without usd-core).
 pytest.importorskip("pxr")
-from pxr import Sdf, Usd, UsdGeom
+from pxr import Sdf, Usd, UsdGeom, UsdShade, Vt
 
 from chd_toolkits.stitch_usd_clips import (
     build_clip_frame_lists,
@@ -169,6 +169,77 @@ def test_generate_topology_sets_default_prim(tmp_path, animated_frame):
     default = stage.GetDefaultPrim()
     assert default.IsValid()
     assert str(default.GetPath()) == "/Geo"
+
+
+@pytest.fixture
+def mesh_sequence(tmp_path):
+    """3 per-frame Z-up, metre-scale files with an animated, textured mesh."""
+    template = str(tmp_path / "mesh.{frame:04d}.usda")
+    for frame in (1, 2, 3):
+        stage = Usd.Stage.CreateNew(template.format(frame=frame))
+        UsdGeom.SetStageUpAxis(stage, UsdGeom.Tokens.z)
+        UsdGeom.SetStageMetersPerUnit(stage, 1.0)
+        material = UsdShade.Material.Define(stage, "/World/Mat")
+        mesh = UsdGeom.Mesh.Define(stage, "/World/Mesh")
+        mesh.CreateFaceVertexCountsAttr([3])
+        mesh.CreateFaceVertexIndicesAttr([0, 1, 2])
+        mesh.CreatePointsAttr().Set([(0, 0, frame), (1, 0, frame), (0, 1, frame)], float(frame))
+        mesh.CreateNormalsAttr([(0, 0, 1)] * 3)
+        mesh.SetNormalsInterpolation(UsdGeom.Tokens.faceVarying)
+        st = UsdGeom.PrimvarsAPI(mesh).CreatePrimvar(
+            "st", Sdf.ValueTypeNames.TexCoord2fArray, UsdGeom.Tokens.faceVarying)
+        st.Set([(0, 0), (1, 0), (0, 1)])
+        st.SetIndices(Vt.IntArray([0, 1, 2]))
+        UsdShade.MaterialBindingAPI.Apply(mesh.GetPrim()).Bind(material)
+        stage.GetRootLayer().Save()
+    return template
+
+
+def test_stitched_mesh_keeps_interpolation_schemas_and_stage_units(tmp_path, mesh_sequence):
+    out = str(tmp_path / "stitched.usda")
+    stitch_clips(mesh_sequence, "/World", out, (1, 3))
+    stage = Usd.Stage.Open(out)
+
+    mesh = UsdGeom.Mesh(stage.GetPrimAtPath("/World/Mesh"))
+    st = UsdGeom.PrimvarsAPI(mesh).GetPrimvar("st")
+    assert st.GetInterpolation() == UsdGeom.Tokens.faceVarying
+    assert list(st.GetIndices()) == [0, 1, 2]
+    assert mesh.GetNormalsInterpolation() == UsdGeom.Tokens.faceVarying
+    assert mesh.GetPrim().HasAPI(UsdShade.MaterialBindingAPI)
+    assert UsdShade.MaterialBindingAPI(mesh).ComputeBoundMaterial()[0].GetPath() == "/World/Mat"
+    assert [mesh.GetPointsAttr().Get(t)[0][2] for t in (1, 2, 3)] == [1, 2, 3]
+
+    assert UsdGeom.GetStageUpAxis(stage) == UsdGeom.Tokens.z
+    assert UsdGeom.GetStageMetersPerUnit(stage) == 1.0
+
+
+def test_generate_topology_keeps_the_contents_of_instances(tmp_path):
+    source = str(tmp_path / "frame.usda")
+    stage = Usd.Stage.CreateNew(source)
+    UsdGeom.Mesh.Define(stage, "/Library/Asset/Mesh")
+    instance = stage.DefinePrim("/World/Copy", "Xform")
+    instance.GetReferences().AddInternalReference("/Library/Asset")
+    instance.SetInstanceable(True)
+    stage.GetRootLayer().Save()
+
+    out = str(tmp_path / "topology.usda")
+    generate_topology(source, "/World", out)
+    topology = Usd.Stage.Open(out)
+    assert topology.GetPrimAtPath("/World/Copy/Mesh").GetTypeName() == "Mesh"
+    assert topology.GetCompositionErrors() == []
+
+
+def test_stitch_clips_relative_template_survives_another_working_directory(
+        tmp_path, mesh_sequence, monkeypatch):
+    out = str(tmp_path / "out" / "stitched.usda")
+    monkeypatch.chdir(tmp_path)
+    stitch_clips("mesh.{frame:04d}.usda", "/World", out, (1, 3))
+
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    monkeypatch.chdir(elsewhere)
+    stage = Usd.Stage.Open(out)
+    assert stage.GetAttributeAtPath("/World/Mesh.points").Get(2)[0][2] == 2
 
 
 def test_generate_manifest_writes_file(tmp_path, animated_frame):

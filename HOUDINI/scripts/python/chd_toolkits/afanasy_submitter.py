@@ -2,6 +2,7 @@
 
 import base64
 import os
+import re
 from pathlib import Path
 import subprocess
 from dataclasses import dataclass
@@ -21,15 +22,18 @@ class SubmissionSettings:
     is_simulation: bool = False
 
 
-# PATH is deliberately absent: setEnv replaces the value on the worker rather
-# than appending to it, so propagating the submitting workstation's PATH wipes
-# out whatever the farm put on the worker's own -- including the directory
-# holding Arnold's ai.dll, which Windows locates through the DLL search path.
-# The worker's environment is the farm's to configure.
+# setEnv never appends: when the worker already defines the variable, one of the
+# two values wins. On Windows that is ours with an afrender built after
+# 2025-11-25 (CGRU commit 82f6d2b4b), and the worker's own with an older one.
 #
-# PYTHONPATH is not on the list either: afrender cannot override a farm
-# machine's own value (see with_python_path()), so the farm's paths go in the
-# render command.
+# PATH is deliberately absent: replacing it would wipe out whatever the farm put
+# on the worker's own -- including the directory holding Arnold's ai.dll, which
+# Windows locates through the DLL search path. The worker's environment is the
+# farm's to configure.
+#
+# PYTHONPATH is not on the list either: it has to extend a farm machine's own
+# value, whichever afrender runs there (see with_python_path()), so the farm's
+# paths go in the render command.
 ALLOWED_ENV_NAMES = frozenset(
     {"SIDEFXLABS", "HOUDINI_PATH", "HOUDINI_OTLSCAN_PATH", "HOUDINI_CGRU_PATH"}
 )
@@ -61,15 +65,20 @@ DISALLOWED_ENV_SUBSTRINGS = (
     "AUTH",
     "LICENSE",
 )
+# Production words that contain one of the substrings above without being secret.
+HARMLESS_ENV_WORDS = re.compile(
+    r"KEYFRAME|AUTHOR(?!I)|RENDER_?PASS(?:ES)?(?![A-Z])|PASS_NAME")
 
 
-# Path-list variables whose names do not end in "PATH". Anything that does end
-# that way is covered by the suffix rule below; this set is only for the
-# exceptions -- HTOA's MaterialX definitions list being the one that prompted
-# it. Expansion is deliberately not applied to every propagated variable: a
+# Path variables whose names do not end in "PATH". Anything that does end that
+# way is covered by the suffix rule below; this set is only for the exceptions
+# -- HTOA's MaterialX definitions list being the one that prompted it, plus the
+# plugin install folders. Expansion is deliberately not applied to every propagated variable: a
 # non-path value that merely happens to contain "~" and to match a file
 # relative to the current working directory would otherwise be rewritten.
-SHORT_PATH_ENV_NAMES = frozenset({"ARNOLD_MATERIALX_NODE_DEFINITIONS"})
+SHORT_PATH_ENV_NAMES = frozenset(
+    {"ARNOLD_MATERIALX_NODE_DEFINITIONS", "HTOA", "HTOA_ROOT", "SIDEFXLABS"}
+)
 
 
 def needs_short_path_expansion(name: str) -> bool:
@@ -143,7 +152,8 @@ def is_allowed_env_var(name: str) -> bool:
     upper_name = name.upper()
     if upper_name in DISALLOWED_ENV_NAMES:
         return False
-    if any(sub in upper_name for sub in DISALLOWED_ENV_SUBSTRINGS):
+    checked_name = HARMLESS_ENV_WORDS.sub("", upper_name)
+    if any(sub in checked_name for sub in DISALLOWED_ENV_SUBSTRINGS):
         return False
     return upper_name in ALLOWED_ENV_NAMES or any(
         upper_name.startswith(prefix) for prefix in ALLOWED_ENV_PREFIXES
@@ -217,7 +227,7 @@ def validate_usdrender_rop_settings(rop):
             "usdrender_rop 'Save to Directory' is still at its default "
             f"({USDRENDER_ROP_DEFAULT_SAVE_DIRECTORY}); set it under $HIP."
         )
-    if not directory.startswith("$HIP"):
+    if not re.match(r"\$(HIP|\{HIP\})([/\\]|$)", directory):
         raise ValueError(
             f"usdrender_rop 'Save to Directory' must be set under $HIP, got: {directory!r}"
         )
@@ -267,12 +277,11 @@ def validate_settings(settings, hou_module, is_file=os.path.isfile):
 def with_python_path(command, python_path, platform_name=os.name):
     """Prefix ``command`` with a cmd ``set`` of PYTHONPATH, on Windows.
 
-    PYTHONPATH cannot go through block.setEnv(): afrender on Windows appends
-    the block's variables to its own environment without removing a variable
-    of the same name, so on a farm machine that defines PYTHONPATH itself every
-    program keeps reading the machine's value. Setting it in the cmd.exe that
-    runs the command does take, and %PYTHONPATH% keeps the machine's own
-    entries after ours.
+    PYTHONPATH cannot go through block.setEnv(): on a farm machine that defines
+    PYTHONPATH itself, an afrender built before 2025-11-25 keeps the machine's
+    value and a newer one drops it. Setting it in the cmd.exe that runs the
+    command works on both, and %PYTHONPATH% keeps the machine's own entries
+    after ours.
     """
     if platform_name != "nt" or not python_path:
         return command
@@ -294,7 +303,9 @@ def build_render_command(settings, hip_path, rop_path=None, platform_name=os.nam
         f"node.render(frame_range=(@#@,@#@,{settings.frame_step}))"
     )
     hython_path = os.path.normpath(settings.hython_path)
-    executable = subprocess.list2cmdline([hython_path])
+    # list2cmdline() only quotes for spaces; cmd.exe also splits on "&".
+    executable = (f'"{hython_path}"' if platform_name == "nt"
+                  else subprocess.list2cmdline([hython_path]))
     command = with_python_path(f'{executable} -c "{code}"', python_path, platform_name)
     if platform_name == "nt":
         return f'"{command}"'

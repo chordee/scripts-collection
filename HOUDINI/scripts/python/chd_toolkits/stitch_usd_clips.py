@@ -16,7 +16,7 @@ or installable via ``pip install usd-core``).
 import os
 import re
 
-from pxr import Sdf, Usd
+from pxr import Sdf, Usd, UsdGeom
 
 
 # ---------------------------------------------------------------------------
@@ -148,8 +148,8 @@ def generate_topology(
     topology_path: str,
 ) -> None:
     """
-    Copies the prim hierarchy and attribute definitions from the specified
-    frame's USD file, stripping all time samples to retain only static structure.
+    Copies the prim hierarchy from the specified frame's USD file with all its
+    metadata, stripping all time samples to retain only static structure.
     """
     src_stage = Usd.Stage.Open(probe_frame_path)
     topo_stage = Usd.Stage.CreateNew(topology_path)
@@ -159,44 +159,32 @@ def generate_topology(
         print(f"[WARNING] Topology: prim {clip_primpath} not found — skipping topology generation.")
         return
 
-    # Recursively copy prim structure
-    def copy_prim(src_prim, dst_stage, dst_parent_path):
-        dst_path = dst_parent_path.AppendChild(src_prim.GetName())
-        dst_prim = dst_stage.DefinePrim(dst_path, src_prim.GetTypeName())
+    # Flattening moves the contents of an instance to a prototype outside
+    # clip_primpath, and value clips do not reach into instances anyway.
+    src_stage.SetEditTarget(src_stage.GetSessionLayer())
+    while instances := [prim for prim in Usd.PrimRange(src_root) if prim.IsInstance()]:
+        for prim in instances:
+            prim.SetInstanceable(False)
 
-        # Copy attribute definitions (no time samples)
-        for attr in src_prim.GetAttributes():
-            dst_attr = dst_prim.CreateAttribute(
-                attr.GetName(),
-                attr.GetTypeName(),
-                custom=attr.IsCustom(),
-            )
-            # Copy only the default value (not time samples)
-            default_val = attr.Get()
-            if default_val is not None:
-                dst_attr.Set(default_val)
+    # Copy to the same absolute path as the source (e.g. /World/Sim) — the
+    # topology layer is sublayered into the output stage, so path mismatches
+    # mean it silently defines an unrelated orphan prim instead of the real
+    # clip-attached one.
+    root_path = src_root.GetPath()
+    topo_layer = topo_stage.GetRootLayer()
+    topo_stage.DefinePrim(root_path)
+    Sdf.CopySpec(src_stage.Flatten(), root_path, topo_layer, root_path)
 
-        # Copy relationships
-        for rel in src_prim.GetRelationships():
-            dst_rel = dst_prim.CreateRelationship(rel.GetName(), custom=rel.IsCustom())
-            targets = rel.GetTargets()
-            if targets:
-                dst_rel.SetTargets(targets)
+    def strip_time_samples(path):
+        spec = topo_layer.GetObjectAtPath(path)
+        if isinstance(spec, Sdf.AttributeSpec):
+            spec.ClearInfo("timeSamples")
 
-        # Recurse into children
-        for child in src_prim.GetChildren():
-            copy_prim(child, dst_stage, dst_path)
-
-    # Start at clip_primpath's parent so the copy lands at the same absolute
-    # path as the source (e.g. /World/Sim), not collapsed to its leaf name
-    # (/Sim) under the topology stage's root — the topology layer is
-    # sublayered into the output stage, so path mismatches mean it silently
-    # defines an unrelated orphan prim instead of the real clip-attached one.
-    copy_prim(src_root, topo_stage, Sdf.Path(clip_primpath).GetParentPath())
+    topo_layer.Traverse(root_path, strip_time_samples)
 
     # Set defaultPrim so future references do not produce warnings
-    topo_stage.SetDefaultPrim(topo_stage.GetPrimAtPath(src_root.GetPath()))
-    topo_stage.GetRootLayer().Save()
+    topo_stage.SetDefaultPrim(topo_stage.GetPrimAtPath(root_path))
+    topo_layer.Save()
     print(f"[INFO] Topology written → {topology_path}")
 
 
@@ -297,9 +285,9 @@ def stitch_clips(
         None means use the first frame of frame_range.
         Must be within frame_range.
     auto_detect_prim : bool
-        True → recursively walk all child prims in the probe frame and attach
-        independent clip metadata to each prim that has animated data.
-        False → attach a single clip to --primpath / --clip-primpath only.
+        True → list the prims with animated data in the probe frame, as a check
+        on clip_primpath. The output is the same either way: one clip set on
+        primpath, which covers every prim below it.
     fps : float or None
         framesPerSecond / timeCodesPerSecond for the output stage.
         None → auto-detected from the probe frame.
@@ -369,9 +357,12 @@ def stitch_clips(
     stage.SetStartTimeCode(scene_frames[0])
     stage.SetEndTimeCode(scene_frames[-1])
 
+    src = Usd.Stage.Open(probe_path)
+    UsdGeom.SetStageUpAxis(stage, UsdGeom.GetStageUpAxis(src))
+    UsdGeom.SetStageMetersPerUnit(stage, UsdGeom.GetStageMetersPerUnit(src))
+
     # FPS: use provided value, otherwise auto-detect from probe frame
     if fps is None:
-        src = Usd.Stage.Open(probe_path)
         fps = src.GetTimeCodesPerSecond()
         print(f"[INFO] FPS auto-detected : {fps} (from probe frame)")
     else:
@@ -394,7 +385,10 @@ def stitch_clips(
 
     # --- 10. Set Clips API (attached at primpath on the output stage; reads
     #         from clip_primpath inside each clip file) ---
-    asset_paths = [Sdf.AssetPath(p) for p in filepaths]
+    # A relative template is relative to the working directory, which USD does
+    # not know about when it opens the output.
+    asset_paths = [Sdf.AssetPath(p if os.path.isabs(p) else os.path.abspath(p).replace("\\", "/"))
+                   for p in filepaths]
     # times: list of (scene_time, file_time) pairs
     # USD selects the asset file based on where scene_time falls in this mapping
     times = [(float(s), float(f)) for s, f in zip(scene_frames, file_frames)]

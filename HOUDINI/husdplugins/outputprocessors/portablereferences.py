@@ -1,4 +1,5 @@
 import os
+import re
 import getpass
 import time
 
@@ -35,6 +36,12 @@ class PortableReferences(base.OutputProcessor):
             return asset_path
 
         if not self.output_dir:
+            return asset_path
+
+        # A bare name is a search path (OmniPBR.mdl) or a URI unless the file is
+        # really there, and only the asset resolver knows where those lead.
+        if (not re.match(r'[./\\$]|[A-Za-z]:[/\\]', asset_path)
+                and not os.path.exists(os.path.join(self.output_dir, asset_path))):
             return asset_path
 
         abs_asset_path = hou.text.normpath(hou.text.abspath(asset_path, self.output_dir))

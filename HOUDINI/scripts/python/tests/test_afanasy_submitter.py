@@ -245,6 +245,15 @@ class SubmitterPureTests(unittest.TestCase):
             FakeUsdRenderRop(save_directory="$HIP/render/$RENDERID")
         )
 
+    def test_validate_usdrender_rop_settings_accepts_braced_hip(self):
+        validate_usdrender_rop_settings(FakeUsdRenderRop(save_directory="${HIP}/render"))
+        validate_usdrender_rop_settings(FakeUsdRenderRop(save_directory="$HIP"))
+
+    def test_validate_usdrender_rop_settings_rejects_other_hip_variables(self):
+        for directory in ("$HIPNAME/render", "$HIPFILE", "${HIPNAME}/render"):
+            with self.assertRaises(ValueError, msg=directory):
+                validate_usdrender_rop_settings(FakeUsdRenderRop(save_directory=directory))
+
     def test_validate_usdrender_rop_settings_skips_check_when_processor_disabled(self):
         validate_usdrender_rop_settings(FakeUsdRenderRop(processor_enabled=False))
 
@@ -338,6 +347,11 @@ class SubmitterPureTests(unittest.TestCase):
                 r'"C:\Program Files\Side Effects Software\Houdini 20.5.278\bin\hython.exe" -c "'
             )
         )
+
+        # cmd.exe splits an unquoted path on "&", spaces or not.
+        command_win = build_render_command(
+            make_settings(hython_path=r"C:\R&D\hython.exe"), "D:/a.hip", platform_name="nt")
+        self.assertTrue(command_win.startswith(r'""C:\R&D\hython.exe" -c "'), command_win)
 
         command_posix = build_render_command(settings, "D:/show/test.hip", platform_name="posix")
         self.assertFalse(command_posix.startswith('""'))
@@ -505,6 +519,14 @@ class SubmitterJobTests(unittest.TestCase):
         # The deny list still wins over the newly allowed prefixes
         self.assertFalse(is_allowed_env_var("ARNOLD_LICENSE_KEY"))
         self.assertFalse(is_allowed_env_var("HTOA_AUTH_TOKEN"))
+        for name in ("JOB_DB_PASS", "JOB_APIKEY", "RP_AUTHTOKEN", "JOB_AUTHORIZATION",
+                     "JOB_RENDER_PASSWORD", "PUB_AUTHOR_TOKEN"):
+            self.assertFalse(is_allowed_env_var(name), name)
+
+    def test_production_words_are_not_mistaken_for_secrets(self):
+        for name in ("JOB_RENDER_PASS", "RP_RENDERPASS", "RP_PASS_NAME", "RP_KEYFRAME",
+                     "PUB_AUTHOR"):
+            self.assertTrue(is_allowed_env_var(name), name)
 
     def test_workstation_specific_pipeline_variables_are_not_sent(self):
         for name in ("RP_WORK_NODE_TYPE", "RP_HOST_NAME", "RP_HOST_DNS_NAME",
@@ -525,6 +547,9 @@ class SubmitterJobTests(unittest.TestCase):
         self.assertTrue(needs_short_path_expansion("houdini_path"))
         # A path list whose name does not end in PATH still needs expanding
         self.assertTrue(needs_short_path_expansion("ARNOLD_MATERIALX_NODE_DEFINITIONS"))
+        # Install folders whose names do not end in PATH
+        for name in ("HTOA", "HTOA_ROOT", "SIDEFXLABS"):
+            self.assertTrue(needs_short_path_expansion(name), name)
         # Outside the rule: non-path values, plus single-path variables like
         # ARNOLD_ROOT that the PATH suffix does not cover. Leaving those alone
         # is the safe default -- add them to SHORT_PATH_ENV_NAMES if one turns

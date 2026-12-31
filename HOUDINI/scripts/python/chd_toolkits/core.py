@@ -3,12 +3,14 @@
 import importlib.util
 import json
 from pathlib import Path
-from typing import List, Optional, Sequence, Tuple, Union
+from typing import Iterator, List, Optional, Sequence, Tuple, Union
 
 import numpy as np
 
 import hou
 from pxr import Gf, Sdf, Usd, UsdGeom, UsdShade, UsdVol
+
+from .layer_inspector import evaluate_asset_path
 
 
 # ---------------------------------------------------------------------------
@@ -134,10 +136,9 @@ def compute_prim_scale(
     factored = mat.Factor()
     if not factored[0]:
         return None
-    rotation = factored[1]
-    scale_vec = factored[2]
-    scale = [scale_vec[0], scale_vec[1], scale_vec[2]]
-    if rotation.GetDeterminant() < 0:
+    # Factor() puts the mirror into the sign of all three scales.
+    scale = [abs(value) for value in factored[2]]
+    if mat.GetDeterminant() < 0:
         scale[0] = -scale[0]
     return scale
 
@@ -397,6 +398,25 @@ def get_all_clip_sequences_from_prim(prim: Usd.Prim) -> Optional[List[str]]:
     return list(set(sequences))
 
 
+def _iter_prims(stage: Usd.Stage, prim_path: Sdf.Path) -> Iterator[Usd.Prim]:
+    """Every prim under prim_path, with the contents of each instance prototype once."""
+    start_prim = stage.GetPrimAtPath(prim_path)
+    if not start_prim:
+        return
+    if start_prim.IsInstanceProxy():
+        start_prim = start_prim.GetPrimInPrototype()
+    pending = [start_prim]
+    visited = set()
+    while pending:
+        for prim in Usd.PrimRange(pending.pop()):
+            yield prim
+            if prim.IsInstance():
+                prototype = prim.GetPrototype()
+                if prototype.GetPath() not in visited:
+                    visited.add(prototype.GetPath())
+                    pending.append(prototype)
+
+
 def get_all_asset_paths_from_stage(
     stage: Usd.Stage,
     prim_path: Union[str, Sdf.Path] = '/',
@@ -404,8 +424,7 @@ def get_all_asset_paths_from_stage(
     """Walk the stage from prim_path and collect all asset attribute values."""
     prim_path = _require_absolute_prim_path(prim_path)
     asset_paths: List[str] = []
-    start_prim = stage.GetPrimAtPath(prim_path)
-    for prim in Usd.PrimRange(start_prim):
+    for prim in _iter_prims(stage, prim_path):
         asset_paths.extend(get_all_asset_paths_from_prim(prim))
     return list(set(asset_paths))
 
@@ -418,8 +437,7 @@ def get_all_clip_sequences_from_stage(
     prim_path = _require_absolute_prim_path(prim_path)
 
     sequences: List[str] = []
-    start_prim = stage.GetPrimAtPath(prim_path)
-    for prim in Usd.PrimRange(start_prim):
+    for prim in _iter_prims(stage, prim_path):
         if prim.HasMetadata('clips'):
             clip_sequences = get_all_clip_sequences_from_prim(prim)
             if clip_sequences:
@@ -447,8 +465,7 @@ def get_all_shader_texture_paths_from_stage(
     missing: List[str] = []
     missing_out = missing if report_missing else None
 
-    start_prim = stage.GetPrimAtPath(prim_path)
-    for prim in Usd.PrimRange(start_prim):
+    for prim in _iter_prims(stage, prim_path):
         shader = UsdShade.Shader(prim)
         if not shader:
             continue
@@ -485,8 +502,7 @@ def get_all_vdb_paths_from_stage(
     missing: List[str] = []
     missing_out = missing if report_missing else None
 
-    start_prim = stage.GetPrimAtPath(prim_path)
-    for prim in Usd.PrimRange(start_prim):
+    for prim in _iter_prims(stage, prim_path):
         vdb = UsdVol.OpenVDBAsset(prim)
         if not vdb:
             continue
@@ -533,22 +549,25 @@ def get_all_layers_in_layer(
     missing: List[str] = []
     visited = {root_key}
 
-    def walk(layer: Sdf.Layer) -> None:
+    def walk(layer: Sdf.Layer, variables: dict) -> None:
         deps = layer.GetCompositionAssetDependencies()
         for dep in deps:
-            abs_path = layer.ComputeAbsolutePath(dep)
+            abs_path = layer.ComputeAbsolutePath(evaluate_asset_path(dep, variables))
             sub = Sdf.Layer.FindOrOpen(abs_path)
             dep_key = sub.realPath if (sub is not None and sub.realPath) else abs_path
             if dep_key in visited:
                 continue
             visited.add(dep_key)
             found.append(dep_key)
-            if sub is not None:
-                walk(sub)
-            else:
+            if sub is None:
                 missing.append(dep_key)
+            elif dep in layer.subLayerPaths:
+                walk(sub, variables)
+            else:
+                # A referenced layer adds its own variables; the referencing side wins.
+                walk(sub, {**sub.expressionVariables, **variables})
 
-    walk(main_layer)
+    walk(main_layer, dict(main_layer.expressionVariables))
     return (found, missing) if report_missing else found
 
 

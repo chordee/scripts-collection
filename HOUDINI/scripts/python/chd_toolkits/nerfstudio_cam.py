@@ -1,9 +1,10 @@
 """Nerfstudio ``transforms.json`` → Houdini animated camera."""
 
 import json
+import math
 import os
 import re
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Optional, Sequence, Tuple
 
 import hou
 
@@ -26,9 +27,30 @@ def _notify(message: str) -> None:
 
 def _get_frame_num(frame_data: Dict[str, Any]) -> int:
     """Extract the integer frame number embedded in ``frame_data['file_path']``."""
-    fname = os.path.basename(frame_data["file_path"])
-    match = re.search(r"(\d+)", fname)
-    return int(match.group(1)) if match else 0
+    stem = os.path.splitext(os.path.basename(frame_data["file_path"]))[0]
+    numbers = re.findall(r"\d+", stem)
+    return int(numbers[-1]) if numbers else 0
+
+
+def _focal_ratio(intrinsics: Dict[str, Any]) -> float:
+    """Focal length divided by image width."""
+    if "fl_x" not in intrinsics and "camera_angle_x" in intrinsics:
+        return 0.5 / math.tan(0.5 * float(intrinsics["camera_angle_x"]))
+    return float(intrinsics.get("fl_x", 1000)) / float(intrinsics.get("w", 1920))
+
+
+def _closest_rotates(rotates: Sequence[float], previous: Sequence[float]) -> Tuple[float, ...]:
+    """The XYZ Euler angles for the same rotation as ``rotates`` nearest to ``previous``."""
+    rx, ry, rz = rotates
+    if abs(abs(ry) - 90) < 1e-3:
+        # Gimbal lock: only rz - rx (rz + rx at -90) is defined, so keep rz.
+        rx += math.copysign(1, ry) * (previous[2] - rz)
+        rz = previous[2]
+    candidates = [
+        tuple(a + 360 * round((p - a) / 360) for a, p in zip(angles, previous))
+        for angles in ((rx, ry, rz), (rx + 180, 180 - ry, rz + 180))
+    ]
+    return min(candidates, key=lambda c: sum(abs(a - p) for a, p in zip(c, previous)))
 
 
 def create_animated_camera(
@@ -45,7 +67,8 @@ def create_animated_camera(
         global_scale: Scalar applied to translation values.
         cam_name: Camera node name (recreated if already present).
         aperture_width: Aperture (mm) used together with the JSON's
-            ``fl_x`` / ``w`` to compute focal length in mm.
+            ``fl_x`` / ``w`` (or ``camera_angle_x``) to compute focal length in
+            mm. Per-frame values win over the shared ones.
         subnet_name: Name of the ``/obj`` subnet that holds the camera;
             created if it does not exist.
 
@@ -68,10 +91,13 @@ def create_animated_camera(
         print("No frames found in JSON.")
         return None
 
-    img_w = float(data.get("w", 1920))
-    img_h = float(data.get("h", 1080))
-    fl_x = float(data.get("fl_x", 1000))  # focal length in pixels
-    focal_mm = (fl_x / img_w) * aperture_width
+    first = {**data, **frames[0]}
+    img_w = float(first.get("w", 1920))
+    img_h = float(first.get("h", 1080))
+    focals = [_focal_ratio({**data, **frame_data}) * aperture_width for frame_data in frames]
+    channels = ["tx", "ty", "tz", "rx", "ry", "rz"]
+    if len(set(focals)) > 1:
+        channels.append("focal")
 
     obj = hou.node("/obj")
     subnet = obj.node(subnet_name) or obj.createNode("subnet", subnet_name)
@@ -86,14 +112,15 @@ def create_animated_camera(
     cam.parm("resx").set(img_w)
     cam.parm("resy").set(img_h)
     cam.parm("aperture").set(aperture_width)
-    cam.parm("focal").set(focal_mm)
+    cam.parm("focal").set(focals[0])
     cam.parm("iconscale").set(0.5)
 
     # Reserved for future coordinate-system corrections (currently identity).
     correction_rot = hou.hmath.buildRotate(0, 0, 0)
 
     with hou.undos.group("Import Nerfstudio Camera"):
-        for frame_data in frames:
+        rot = (0.0, 0.0, 0.0)
+        for frame_data, focal in zip(frames, focals):
             f_num = _get_frame_num(frame_data)
             raw_mtx = frame_data["transform_matrix"]
 
@@ -107,7 +134,7 @@ def create_animated_camera(
             final_mtx = h_mtx * correction_rot
 
             tra = final_mtx.extractTranslates()
-            rot = final_mtx.extractRotates()
+            rot = _closest_rotates(final_mtx.extractRotates(), rot)
 
             values = (
                 tra[0] * global_scale,
@@ -116,9 +143,10 @@ def create_animated_camera(
                 rot[0],
                 rot[1],
                 rot[2],
+                focal,
             )
 
-            for p_name, val in zip(("tx", "ty", "tz", "rx", "ry", "rz"), values):
+            for p_name, val in zip(channels, values):
                 k = hou.Keyframe()
                 k.setFrame(f_num)
                 k.setValue(val)

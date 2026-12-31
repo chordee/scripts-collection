@@ -22,6 +22,13 @@ except ImportError:
     hou = None
 
 
+def evaluate_asset_path(path: str, variables: dict) -> str:
+    """Resolve a variable expression such as `"${PROJECT_ROOT}/a.usd"`; other paths pass through."""
+    if not Sdf.VariableExpression.IsExpression(path):
+        return path
+    return Sdf.VariableExpression(path).Evaluate(variables).value or path
+
+
 def _jsonify(value):
     """Recursively convert Sdf/Vt values to plain JSON-safe Python types."""
     if value is None or isinstance(value, (str, bool, int, float)):
@@ -132,10 +139,16 @@ class LayerInspector:
         Scans the same layers :meth:`layers` reports, so a layer pulled in by a
         reference, payload, or clip is checked too — not just the local stack.
         """
+        stage_variables = {
+            **self.stage.GetRootLayer().expressionVariables,
+            **self.stage.GetSessionLayer().expressionVariables,
+        }
         missing: list = []
         for parent in self.layers():
+            variables = {**parent.expressionVariables, **stage_variables}
             for sublayer_path in parent.subLayerPaths:
-                if Sdf.Layer.FindRelativeToLayer(parent, sublayer_path) is None:
+                evaluated = evaluate_asset_path(sublayer_path, variables)
+                if Sdf.Layer.FindRelativeToLayer(parent, evaluated) is None:
                     missing.append(
                         {"parent": parent.identifier, "subLayerPath": sublayer_path}
                     )
