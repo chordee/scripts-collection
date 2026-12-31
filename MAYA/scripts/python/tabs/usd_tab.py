@@ -88,13 +88,17 @@ class USD_Tab(QtWidgets.QWidget):
             cmds.warning("Nothing selected.")
             return
 
-        stage = build_materials_assignment_stage(
-            sel[0],
-            scope_name=scopeName,
-            purpose=purpose,
-            asset_version=assetVersion,
-            asset_name=assetName,
-        )
+        try:
+            stage = build_materials_assignment_stage(
+                sel[0],
+                scope_name=scopeName,
+                purpose=purpose,
+                asset_version=assetVersion,
+                asset_name=assetName,
+            )
+        except ValueError as error:
+            cmds.warning(str(error))
+            return
         if stage is None:
             print("No shape children found.")
             return

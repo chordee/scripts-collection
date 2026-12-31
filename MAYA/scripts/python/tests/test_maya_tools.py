@@ -170,6 +170,34 @@ def test_materials_assignment_faces_are_material_bind_subsets():
         assert material.GetPath() == "/body/Looks/" + name
 
 
+def test_materials_assignment_rejects_meshes_that_share_a_usd_path():
+    cmds.namespace(add="hero")
+    cubes = [cmds.polyCube(name=name)[0] for name in ("hero:body", "hero_body")]
+    with pytest.raises(ValueError, match="hero:body.*hero_body"):
+        build_materials_assignment_stage(cmds.group(cubes, name="asset"))
+
+
+def test_materials_assignment_rejects_materials_that_share_a_usd_name():
+    cmds.namespace(add="hero")
+    cubes = [cmds.polyCube(name=name)[0] for name in ("one", "two")]
+    _assign("hero:skin", cubes[0])
+    _assign("hero_skin", cubes[1])
+    with pytest.raises(ValueError, match="hero:skin.*hero_skin"):
+        build_materials_assignment_stage(cmds.group(cubes, name="asset"))
+
+
+def test_export_materials_button_warns_about_a_name_clash():
+    cmds.namespace(add="hero")
+    cubes = [cmds.polyCube(name=name)[0] for name in ("hero:body", "hero_body")]
+    cmds.select(cmds.group(cubes, name="asset"))
+    tab = usd_tab.USD_Tab()
+    with mock.patch.object(usd_tab.cmds, "warning") as warning, \
+            mock.patch.object(usd_tab.cmds, "fileDialog2") as dialog:
+        tab.export_materials_assignment_btn.click()
+    assert "hero:body" in warning.call_args[0][0]
+    dialog.assert_not_called()
+
+
 def _click_export_materials(tmp_path):
     cube = cmds.polyCube(name="body")[0]
     _assign("skin", cube)
