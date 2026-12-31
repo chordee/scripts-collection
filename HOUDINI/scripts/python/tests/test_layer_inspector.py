@@ -241,6 +241,62 @@ def test_unresolved_sublayers_covers_referenced_layers(tmp_path):
     assert LayerInspector(stage, include_refs=False).unresolved_sublayers() == []
 
 
+def test_unresolved_sublayers_evaluates_expression_paths(tmp_path):
+    """Paths as the projectrootvariable output processor writes them."""
+    for name in ("sub.usda", "leaf.usda"):
+        Sdf.Layer.CreateNew(str(tmp_path / name)).Save()
+    sub = Sdf.Layer.FindOrOpen(str(tmp_path / "sub.usda"))
+    sub.subLayerPaths.append('`"${PROJECT_ROOT}/leaf.usda"`')
+    sub.Save()
+    root = Sdf.Layer.CreateNew(str(tmp_path / "root.usda"))
+    root.expressionVariables = {"PROJECT_ROOT": tmp_path.as_posix()}
+    root.subLayerPaths.append('`"${PROJECT_ROOT}/sub.usda"`')
+    root.subLayerPaths.append('`"${PROJECT_ROOT}/gone.usda"`')
+    root.Save()
+
+    missing = LayerInspector(Usd.Stage.Open(str(tmp_path / "root.usda"))).unresolved_sublayers()
+    assert [d["subLayerPath"] for d in missing] == ['`"${PROJECT_ROOT}/gone.usda"`']
+
+
+def test_unresolved_sublayers_uses_the_variables_of_the_referenced_asset(tmp_path):
+    """mid.usda gets LEAF from whichever asset sublayers it."""
+    Sdf.Layer.CreateNew(str(tmp_path / "leaf.usda")).Save()
+    mid = Sdf.Layer.CreateNew(str(tmp_path / "mid.usda"))
+    mid.subLayerPaths.append('`"./${LEAF}.usda"`')
+    mid.Save()
+    root = Usd.Stage.CreateNew(str(tmp_path / "root.usda"))
+    for name, leaf in (("good", "leaf"), ("bad", "gone")):
+        asset = Sdf.Layer.CreateNew(str(tmp_path / f"{name}.usda"))
+        asset.expressionVariables = {"LEAF": leaf}
+        asset.subLayerPaths.append("./mid.usda")
+        Sdf.CreatePrimInLayer(asset, "/Asset")
+        asset.Save()
+        root.DefinePrim("/" + name).GetReferences().AddReference(f"./{name}.usda", "/Asset")
+    root.Save()
+
+    expected = [{"parent": mid.identifier, "subLayerPath": mid.subLayerPaths[0]}]
+    assert LayerInspector(root).unresolved_sublayers() == expected
+    root.RemovePrim("/bad")
+    assert LayerInspector(root).unresolved_sublayers() == []
+
+
+def test_unresolved_sublayers_without_a_session_layer(tmp_path):
+    root = Sdf.Layer.CreateNew(str(tmp_path / "root.usda"))
+    root.subLayerPaths.append('`"./${NAME}.usda"`')
+    root.expressionVariables = {"NAME": "gone"}
+    stage = Usd.Stage.Open(rootLayer=root, sessionLayer=None)
+    assert [d["subLayerPath"] for d in LayerInspector(stage).unresolved_sublayers()] == [
+        root.subLayerPaths[0]]
+
+
+def test_unresolved_sublayers_reports_an_expression_that_is_not_a_string(tmp_path):
+    root = Sdf.Layer.CreateNew(str(tmp_path / "root.usda"))
+    root.expressionVariables = {"N": 1}
+    root.subLayerPaths.append("`${N}`")
+    missing = LayerInspector(Usd.Stage.Open(root)).unresolved_sublayers()
+    assert [d["subLayerPath"] for d in missing] == ["`${N}`"]
+
+
 def test_unresolved_sublayers_empty_when_all_resolve(tmp_path):
     stage, _, _ = _stage_with_sublayer(tmp_path)
     inspector = LayerInspector(stage)

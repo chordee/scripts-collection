@@ -1,7 +1,9 @@
-from PySide2 import QtWidgets, QtCore
+try:
+    from PySide6 import QtWidgets, QtCore
+except ImportError:
+    from PySide2 import QtWidgets, QtCore
 from maya import cmds
 
-from utils.arnold_to_usd import MtoaShadersToUSD
 from utils.materials_assignment import (
     DEFAULT_SCOPE_NAME,
     build_materials_assignment_stage,
@@ -38,23 +40,17 @@ class USD_Tab(QtWidgets.QWidget):
         self.export_materials_assignment_btn = QtWidgets.QPushButton(
             "Export Materials Assignment"
         )
-        self.export_arnold_materials_btn = QtWidgets.QPushButton(
-            "Export Selection Arnold Materials"
-        )
         self.buttons_layout.addWidget(self.create_skelroot_btn)
         self.buttons_layout.addWidget(self.create_usd_preview_shader_btn)
         self.buttons_layout.addWidget(self.export_materials_assignment_btn)
-        self.buttons_layout.addWidget(self.export_arnold_materials_btn)
 
         self.create_skelroot_btn.clicked.connect(self.create_skelroot_action)
         self.create_usd_preview_shader_btn.clicked.connect(
             self.create_usd_preview_shader
         )
+        # PySide6 會把 clicked 的 checked 傳給第一個參數
         self.export_materials_assignment_btn.clicked.connect(
-            self.export_materials_assignment
-        )
-        self.export_arnold_materials_btn.clicked.connect(
-            self.export_selection_arnold_materials
+            lambda: self.export_materials_assignment()
         )
 
         self.main_layout.setAlignment(QtCore.Qt.AlignTop)
@@ -92,13 +88,17 @@ class USD_Tab(QtWidgets.QWidget):
             cmds.warning("Nothing selected.")
             return
 
-        stage = build_materials_assignment_stage(
-            sel[0],
-            scope_name=scopeName,
-            purpose=purpose,
-            asset_version=assetVersion,
-            asset_name=assetName,
-        )
+        try:
+            stage = build_materials_assignment_stage(
+                sel[0],
+                scope_name=scopeName,
+                purpose=purpose,
+                asset_version=assetVersion,
+                asset_name=assetName,
+            )
+        except ValueError as error:
+            cmds.warning(str(error))
+            return
         if stage is None:
             print("No shape children found.")
             return
@@ -108,22 +108,8 @@ class USD_Tab(QtWidgets.QWidget):
         )
         if not filenames:
             return
-        stage.Export(filenames[0])
-
-    def export_selection_arnold_materials(self):
-        """
-        將選取物件的 Arnold 材質匯出為 USD。
-        """
-        sel = cmds.ls(sl=True)
-        if not sel:
-            cmds.warning("Nothing selected.")
-            return
-        obj = sel[0]
-        filenames = cmds.fileDialog2(fm=0, fileFilter=USD_FILE_FILTER)
-        if not filenames:
-            return
-        exporter = MtoaShadersToUSD(filenames[0], obj)
-        exporter.exportUSD()
+        # stage.Export() 會把 apiSchemas 寫成 explicit list，蓋掉較弱 layer 的 SkelBindingAPI
+        stage.GetRootLayer().Export(filenames[0])
 
 
 class Build_USD_Preview_Shader(QtWidgets.QDialog):

@@ -45,6 +45,7 @@ HOUDINI/scripts/python/
     ├── test_stitch_usd_clips.py    pxr-only；hython 或 plain Python 皆可
     ├── test_layer_inspector.py     pxr-only；hython 或 plain Python 皆可
     ├── test_invokegraph_skinned.py husdplugins 的 invokegraph_skinned；hython only
+    ├── test_portablereferences.py  husdplugins 的 portablereferences；hython only
     ├── test_core_usd.py            core 的 USD 函式；hython only
     └── test_core_numpy.py          core 的 numpy 函式；hython only
 ```
@@ -111,6 +112,7 @@ pytest tests/test_stitch_usd_clips.py
 | `test_stitch_usd_clips.py` | 全部公開函式 + integration（含巢狀 primpath 階層保留、distinct `clip_primpath`、`frame_range`/`scene_range` 反向拒絕） | hython / plain Python |
 | `test_layer_inspector.py` | layer 列舉（含 sublayer / session layer、`include_session_layers=False` 的排除行為、已載入 vs 未載入 payload、value clip 不需先取樣）、`HoudiniSavePath` / `HoudiniSaveControl` 讀取（customLayerData 與 `/HoudiniLayerInfo` prim 兩種來源）、各 save control token 的 `willWriteFile` 判定、`creatorNode` / `isSopLayer` 欄位、`unresolved_sublayers`（含 reference layer 底下缺失 sublayer 的回歸測試）、`full_report` summary、`to_json` / `layers_to_json`、`Sdf.AssetPath` 的 JSON 轉換 | hython / plain Python |
 | `test_invokegraph_skinned.py` | `husdplugins/houdiniprocedurals/invokegraph_skinned.py`：`--skin` flag 解析（含未知 flag 拒絕）、skinned 點位對照 `SkinningQuery` / `BlendShapeQuery` 獨立計算的結果（input 指向 mesh / Xform / SkelRoot / 上層 prim，整數幀與子幀）、blendshape 與 rigid 綁定、normal 跟隨蒙皮、排除未綁骨架的 prim、有骨架綁定但無 SkelRoot 時不產生 stage、算圖 stage（session 與 root layer）不被修改、`procedural()` 整合測試（同一份 inputs 混用 bind pose 與 `--skin`，invokegraph verb 以替身記錄輸入）、`procedural()` 回傳格式依 Houdini 版本切換（H21 單一 geometry、H22 時間樣本清單）、`--velocity`（skinned input 對照參考值、使用相機 shutter 或預設 ±0.25 格、無 `--skin` 的時間樣本 mesh、拓樸改變時跳過並警告） | hython only |
+| `test_portablereferences.py` | `husdplugins/outputprocessors/portablereferences.py`：搜尋路徑、URI 與 expression 不改寫，輸出目錄內的檔案轉相對路徑，目錄外維持絕對路徑 | hython only |
 | `test_core_usd.py` | `compute_prim_scale`、`get_material_from_prim`、`get_all_asset_paths_from_*`、`get_clip_*`、`get_all_layers_in_layer`（含 cycle detection、`report_missing`）、`get_all_asset_paths_from_stage` / `get_all_clip_sequences_from_stage`（relative `prim_path` 拒絕）、`get_all_shader_texture_paths_from_stage`（UDIM、missing、binding 無關、AssetArray input、time-sampled input）、`get_all_vdb_paths_from_stage`（time sample 聯集、default fallback、Field3DAsset 排除、missing）、`dump_json`、`set_prim_transform`（直接套用、replace_existing_local 逆矩陣抵消、recook 冪等性、型別支援、動態 timecode） | hython only |
 | `test_core_numpy.py` | `convolve2d`（含 input validation、dtype 升格、kernel flip）、`scipy_convolve2d`（若 scipy 存在） | hython only |
 | `test_core_hou.py` | `matrix_manipulate`（identity/translate/Matrix3 升格/shape 拒絕）、`primitive_xform`（identity/translate/int time wrap）、`point_attrib_to_numpy`（float/int 屬性、missing） | hython only |
@@ -161,7 +163,7 @@ Browse 按鈕的節點選擇器仍然只列出 ROP context 節點（`node_type_f
 
 `usd_rop`／`usdrender_rop`（Solaris LOP context 的輸出節點）本身就是 `hou.RopNode` 的實例（已透過 hython 對照真實節點確認），不需要透過上述的內部子節點解析，直接走一般 ROP 那條路。
 
-`usdrender_rop` 另外多一項檢查：只要它的「Save to Directory」output processor（`enableoutputprocessor_savetodirectory`）是開啟的，`savetodirectory_directory` 就不能維持預設值（`$HOUDINI_TEMP_DIR/usd_renders/$RENDERID`，每台機器的本機暫存目錄，farm 上其他機器找不到），而且必須設定在 `$HIP` 底下（以 `$HIP` 開頭）。不符合會中止提交並顯示錯誤訊息。若該 output processor 被關閉，則不檢查這個參數。
+`usdrender_rop` 另外多一項檢查：只要它的「Save to Directory」output processor（`enableoutputprocessor_savetodirectory`）是開啟的，`savetodirectory_directory` 就不能維持預設值（`$HOUDINI_TEMP_DIR/usd_renders/$RENDERID`，每台機器的本機暫存目錄，farm 上其他機器找不到），而且必須設定在 `$HIP` 底下（以 `$HIP` 或 `${HIP}` 開頭）。不符合會中止提交並顯示錯誤訊息。若該 output processor 被關閉，則不檢查這個參數。
 
 `usdrender_rop` 還會在**存檔前**自動把 `deletefiles`（Delete Files，字串型 menu parm，選項為 `intempdir`／`always`／`never`）設成 `always`（Always Delete，menu index 1，已透過 hython 對照真實節點確認）。這個設定一定要在 `hou.hipFile.save()` 之前完成，因為 farm worker 是從存檔後的場景檔渲染，不是即時記憶體中的節點狀態。
 
@@ -169,7 +171,7 @@ Browse 按鈕的節點選擇器仍然只列出 ROP context 節點（`node_type_f
 
 1. 按 Submit 後驗證欄位與 ROP。尚未命名的新 HIP 必須先 Save As；Frame Start 不得大於 End，Step、Frames per task 與 Capacity 必須為正數。
 2. 顯示 **Save and Submit** 對話框與目前 HIP 路徑。按 **OK** 才呼叫 `hou.hipFile.save()`；按 **Cancel** 或關閉對話框就終止，不存檔、不提交。預設按鈕為 Cancel。
-3. 儲存成功後，在 Houdini 內使用 `af` 建立一個 `af.Job`（名稱為 `<Job Name> - <解析後的 ROP 完整路徑>`，不是面板上單純輸入的 Job Name）和一個 service 為 `hbatch` 的 `af.Block`，設定 command、numeric frame range、capacity 與 priority。若該 block 提供且支援呼叫 `setEnv`，則將當前 session 中經過篩選的環境變數注入（包含精確名稱 `SIDEFXLABS`、`HOUDINI_PATH`、`HOUDINI_OTLSCAN_PATH`、`HOUDINI_CGRU_PATH`，以及符合前綴 `CGRU_*`、`RP_*`、`PUB_*`、`JOB_*`、`AXIOM_*`、`REZ_*`、`HTOA*`、`ARNOLD_*` 的變數；名稱比對不分大小寫，因為 Windows 的 `os.environ` 會將 key 轉成大寫；即使符合前綴，任何含有 `KEY`、`TOKEN`、`PASSWORD`、`PASS`、`SECRET`、`PASSWD`、`PWD`、`CREDENTIAL`、`AUTH`、`LICENSE` 等字眼的變數皆會嚴格排除）。`HOUDINI_*` 刻意逐一列名而不用前綴：執行中的 Houdini 會自行在 process 環境加入 `HOUDINI_USER_PREF_DIR`、`HOUDINI_TEMP_DIR`、`HOUDINI_VERSION`、`HOUDINI_USD_DSO_PATH`、`HOUDINI_HQUEUE_SERVER` 等本機專屬的值，送到 worker 會蓋掉它自己的設定。另外 `RP_WORK_NODE_TYPE`、`RP_HOST_NAME`、`RP_HOST_DNS_NAME`、`RP_PILOTPDG_SESSION_ID` 雖符合 `RP_*` 前綴也不送：它們描述送出 job 的工作站本身，送到 farm 會讓算圖機以為自己是那台工作站（`RP_APP_INFO`、`RP_TMP_DPATH` 照常送出：pipeline 的啟動程式會讀取它們）。授權伺服器（`SOLIDANGLE_LICENSE`、`ARNOLD_LICENSE_*` 等）交給 farm 自行設定：自架授權的工作站其值為 `5053@localhost`，送到 worker 會指回 worker 自己。注入前會在 Windows 上把路徑清單變數值中的 8.3 短路徑（`C:\PROGRA~1\...`）展開為完整長路徑——HTOA 會以短路徑形式寫入 `HOUDINI_PATH` 與 `ARNOLD_MATERIALX_NODE_DEFINITIONS`，而 8.3 別名是各機器自行產生的，farm worker 上可能對應到不同目錄或因未啟用 8dot3name 而完全無效。哪些變數要展開由 `needs_short_path_expansion()` 判定：名稱以 `PATH` 結尾（不分大小寫，涵蓋 `PATH`、`PYTHONPATH`、`HOUDINI_PATH`、`HTOA_PATH`、`ARNOLD_PLUGIN_PATH` 等，未來新外掛的 `*_PATH` 自動適用），或列在 `SHORT_PATH_ENV_NAMES` 例外名單中（目前只有 `ARNOLD_MATERIALX_NODE_DEFINITIONS`，它是路徑清單但名稱不以 PATH 結尾）。不全面套用的原因是並非所有變數都是路徑，會有把「剛好含 `~` 又剛好對應到工作目錄下某檔案」的非路徑值誤改寫的風險；符合條件的變數也只有「含 `~` 且實際存在」的項目會被改寫（無法解析的路徑無從展開，維持原值），因此 Houdini 的 `&`（預設路徑）會原樣保留。展開後會再把反斜線統一轉成正斜線——`Path.resolve()` 回傳的是原生分隔符，不轉的話同一個值會混用兩種斜線，而 Houdini 本來就是以正斜線寫入 `HOUDINI_PATH` 的。系統 `PATH` **不會被注入**：`setEnv` 是覆蓋而非附加，把工作站的 `PATH` 送過去會把 farm 配置在 worker 上的 `PATH` 整個蓋掉，包含 Arnold `ai.dll` 所在的目錄（Windows 靠 DLL 搜尋路徑找它），導致 worker 出現「找不到 ai.dll」。worker 的環境應由 farm 自行配置。`PYTHONPATH` 不經 `setEnv` 送出：afrender 在 Windows 上把 block 的變數直接附加到自己的環境，不會移除同名的舊變數，farm 機器本身有定義 `PYTHONPATH` 時，程式永遠讀到機器原本的值。改為在 render 命令前加上 `set "PYTHONPATH=C:/RP_APP/show_pipe_infra_transition/common/python/3;%PYTHONPATH%" &&`（`FARM_PYTHON_PATHS`），在執行命令的 cmd.exe 內設定，`%PYTHONPATH%` 保留機器原本的路徑在後。工作站本身的 `PYTHONPATH` 不送。斜線轉換只在 Windows 上作用：反斜線在 POSIX 是合法檔名字元，所以在非 Windows 平台一律 no-op；若 block 不具備 `setEnv` 則略過注入並保持流程正常運作，最後呼叫 `job.send()`。
+3. 儲存成功後，在 Houdini 內使用 `af` 建立一個 `af.Job`（名稱為 `<Job Name> - <解析後的 ROP 完整路徑>`，不是面板上單純輸入的 Job Name）和一個 service 為 `hbatch` 的 `af.Block`，設定 command、numeric frame range、capacity 與 priority。若該 block 提供且支援呼叫 `setEnv`，則將當前 session 中經過篩選的環境變數注入（包含精確名稱 `SIDEFXLABS`、`HOUDINI_PATH`、`HOUDINI_OTLSCAN_PATH`、`HOUDINI_CGRU_PATH`，以及符合前綴 `CGRU_*`、`RP_*`、`PUB_*`、`JOB_*`、`AXIOM_*`、`REZ_*`、`HTOA*`、`ARNOLD_*` 的變數；名稱比對不分大小寫，因為 Windows 的 `os.environ` 會將 key 轉成大寫；即使符合前綴，任何含有 `KEY`、`TOKEN`、`PASSWORD`、`PASS`、`SECRET`、`PASSWD`、`PWD`、`CREDENTIAL`、`AUTH`、`LICENSE` 等字眼的變數皆會嚴格排除，但 `KEYFRAME`、`AUTHOR`、`RENDER_PASS`、`PASS_NAME` 這幾個製作用語不算在內）。`HOUDINI_*` 刻意逐一列名而不用前綴：執行中的 Houdini 會自行在 process 環境加入 `HOUDINI_USER_PREF_DIR`、`HOUDINI_TEMP_DIR`、`HOUDINI_VERSION`、`HOUDINI_USD_DSO_PATH`、`HOUDINI_HQUEUE_SERVER` 等本機專屬的值，送到 worker 會蓋掉它自己的設定。另外 `RP_WORK_NODE_TYPE`、`RP_HOST_NAME`、`RP_HOST_DNS_NAME`、`RP_PILOTPDG_SESSION_ID` 雖符合 `RP_*` 前綴也不送：它們描述送出 job 的工作站本身，送到 farm 會讓算圖機以為自己是那台工作站（`RP_APP_INFO`、`RP_TMP_DPATH` 照常送出：pipeline 的啟動程式會讀取它們）。授權伺服器（`SOLIDANGLE_LICENSE`、`ARNOLD_LICENSE_*` 等）交給 farm 自行設定：自架授權的工作站其值為 `5053@localhost`，送到 worker 會指回 worker 自己。注入前會在 Windows 上把路徑清單變數值中的 8.3 短路徑（`C:\PROGRA~1\...`）展開為完整長路徑——HTOA 會以短路徑形式寫入 `HOUDINI_PATH` 與 `ARNOLD_MATERIALX_NODE_DEFINITIONS`，而 8.3 別名是各機器自行產生的，farm worker 上可能對應到不同目錄或因未啟用 8dot3name 而完全無效。哪些變數要展開由 `needs_short_path_expansion()` 判定：名稱以 `PATH` 結尾（不分大小寫，涵蓋 `PATH`、`PYTHONPATH`、`HOUDINI_PATH`、`HTOA_PATH`、`ARNOLD_PLUGIN_PATH` 等，未來新外掛的 `*_PATH` 自動適用），或列在 `SHORT_PATH_ENV_NAMES` 例外名單中（`ARNOLD_MATERIALX_NODE_DEFINITIONS`、`HTOA`、`HTOA_ROOT`、`SIDEFXLABS`：值是路徑但名稱不以 PATH 結尾）。不全面套用的原因是並非所有變數都是路徑，會有把「剛好含 `~` 又剛好對應到工作目錄下某檔案」的非路徑值誤改寫的風險；符合條件的變數也只有「含 `~` 且實際存在」的項目會被改寫（無法解析的路徑無從展開，維持原值），因此 Houdini 的 `&`（預設路徑）會原樣保留。展開後會再把反斜線統一轉成正斜線——`Path.resolve()` 回傳的是原生分隔符，不轉的話同一個值會混用兩種斜線，而 Houdini 本來就是以正斜線寫入 `HOUDINI_PATH` 的。系統 `PATH` **不會被注入**：`setEnv` 不會附加到 worker 的值，把工作站的 `PATH` 送過去可能會把 farm 配置在 worker 上的 `PATH` 整個蓋掉，包含 Arnold `ai.dll` 所在的目錄（Windows 靠 DLL 搜尋路徑找它），導致 worker 出現「找不到 ai.dll」。worker 的環境應由 farm 自行配置。`PYTHONPATH` 不經 `setEnv` 送出：worker 自己有定義同名變數時，結果取決於 Windows 上 afrender 的版本——2025-11-25 之前建置的（CGRU commit `82f6d2b4b` 之前）會保留 worker 的值，之後的會改用 job 送來的值。`HOUDINI_PATH` 等其他變數也受此影響。`PYTHONPATH` 需要兩邊的路徑都在，所以改為在 render 命令前加上 `set "PYTHONPATH=C:/RP_APP/show_pipe_infra_transition/common/python/3;%PYTHONPATH%" &&`（`FARM_PYTHON_PATHS`），在執行命令的 cmd.exe 內設定，`%PYTHONPATH%` 保留機器原本的路徑在後。工作站本身的 `PYTHONPATH` 不送。斜線轉換只在 Windows 上作用：反斜線在 POSIX 是合法檔名字元，所以在非 Windows 平台一律 no-op；若 block 不具備 `setEnv` 則略過注入並保持流程正常運作，最後呼叫 `job.send()`。
 4. 顯示提交結果；驗證、存檔或送出失敗時顯示錯誤訊息。處理期間 Submit 暫時停用，結束或取消後恢復。
 
 Worker 實際執行的是 `hython -c "..."`：解碼 HIP／ROP 路徑、載入 HIP、找到 ROP，再呼叫 `render(frame_range=(task_start, task_end, frame_step))`。HIP 與 ROP 路徑以 UTF-8 URL-safe Base64 嵌入 command；兩個 `@#@` 由 Afanasy 替換成 task 起訖幀。在 Windows 環境下，為防範 Afanasy 的 `cmd.exe /c` 執行器因引號剝除（quote stripping）機制將含空白的執行檔路徑截斷，指令外層會自動包裹雙引號保護（例如 `""C:\Program Files\...\hython.exe" -c "..." ""`）。
@@ -262,7 +264,7 @@ compute_prim_scale(
 ) -> Optional[List[float]]
 ```
 
-世界空間 scale vector，內部用 `Gf.Matrix4d.Factor()` 做完整分解（不是 row length），能正確處理 shear 與非均勻 scale；mirror（rotation determinant < 0）會在 x 軸帶出負號。
+世界空間 scale vector，內部用 `Gf.Matrix4d.Factor()` 做完整分解（不是 row length），能正確處理 shear 與非均勻 scale；mirror（矩陣 determinant < 0）一律只在 x 軸帶出負號，與實際鏡射哪一軸無關。
 
 - `prim`：`Usd.Prim`；非 `Xformable` 回 `None`。
 - `time`：`int` / `float` / `Usd.TimeCode`；非 `TimeCode` 會自動包成 `Usd.TimeCode(time)`。預設 `Usd.TimeCode.Default()`。
@@ -361,7 +363,7 @@ get_all_asset_paths_from_stage(
 ) -> List[str]
 ```
 
-從 `prim_path` 開始用 `Usd.PrimRange` traverse，對每個 prim 呼叫 `get_all_asset_paths_from_prim` 並 union。`prim_path` 必須是絕對路徑（`Sdf.Path(prim_path).IsAbsolutePath()`），否則 `raise ValueError`——`Usd.Stage.GetPrimAtPath` 對相對路徑會回傳 invalid prim 而不是報錯，若不擋下來會靜默回傳空 list。
+從 `prim_path` 開始用 `Usd.PrimRange` traverse，對每個 prim 呼叫 `get_all_asset_paths_from_prim` 並 union。instance 內的 prim 也會走訪，每個 prototype 只走一次；其他 `*_from_stage` 函式相同。`prim_path` 必須是絕對路徑（`Sdf.Path(prim_path).IsAbsolutePath()`），否則 `raise ValueError`——`Usd.Stage.GetPrimAtPath` 對相對路徑會回傳 invalid prim 而不是報錯，若不擋下來會靜默回傳空 list。
 
 #### `get_all_clip_sequences_from_stage`
 
@@ -383,7 +385,7 @@ get_all_layers_in_layer(
 ) -> Union[List[str], Tuple[List[str], List[str]]]
 ```
 
-走訪 layer 的所有 composition asset dependencies（sublayer / reference / payload，用 `Sdf.Layer.GetCompositionAssetDependencies`）並遞迴展開。Cycle detection key 用 `layer.realPath`（fallback `identifier`）統一比對，避免 root 用相對路徑開啟時繞過檢查。主 layer 開不起來時回空 list（`report_missing=True` 時回 `([], [])`）。
+走訪 layer 的所有 composition asset dependencies（sublayer / reference / payload，用 `Sdf.Layer.GetCompositionAssetDependencies`）並遞迴展開。Cycle detection key 用 `layer.realPath`（fallback `identifier`）統一比對，避免 root 用相對路徑開啟時繞過檢查。`` `"${VAR}/..."` `` 形式的路徑會用 layer 的 `expressionVariables` 展開後再開啟。主 layer 開不起來時回空 list（`report_missing=True` 時回 `([], [])`）。
 
 `report_missing=True` 時回傳 `(found, missing)` tuple：`missing` 是打不開的依賴路徑（壞掉的 reference、被刪除的檔案等）；這些路徑仍然會出現在 `found` 裡（因為確實有被引用到），只是不會再往下遞迴展開。預設 `report_missing=False` 行為完全不變，只回傳 `found`。
 
@@ -482,12 +484,12 @@ create_animated_camera(
 ) -> Optional[hou.ObjNode]
 ```
 
-讀 Nerfstudio `transforms.json`，在 `/obj/<subnet_name>` 下建立一台 keyframed 相機，每個 JSON frame → 一組 tx/ty/tz/rx/ry/rz keyframe，套 `linear()`。
+讀 Nerfstudio `transforms.json`，在 `/obj/<subnet_name>` 下建立一台 keyframed 相機，每個 JSON frame → 一組 tx/ty/tz/rx/ry/rz keyframe，套 `linear()`。影格編號取 `file_path` 檔名中的最後一組數字（`cam01_0005.png` → 5）。旋轉值會選最接近前一格的等價角度，避免 subframe 翻轉。
 
 - `json_path`：Nerfstudio JSON 路徑。
 - `global_scale`：translation 縮放倍率。
 - `cam_name`：相機節點名（已存在會 destroy 再重建）。
-- `aperture_width`：底片寬度 (mm)，與 JSON 的 `fl_x`、`w` 一起算 focal length (mm)。
+- `aperture_width`：底片寬度 (mm)，與 JSON 的 `fl_x`、`w`（沒有 `fl_x` 時用 `camera_angle_x`）一起算 focal length (mm)。個別 frame 有自己的內參時優先採用；各 frame 的 focal length 不同時會加上 `focal` 的 keyframe，解析度則取第一個 frame 的。
 - `subnet_name`：容納相機的 subnet，無則建立。
 - 回傳：建立的 `hou.ObjNode`；檔案不存在或無 frame 時回 `None`。
 
@@ -497,7 +499,7 @@ create_animated_camera(
 
 ### `stitch_usd_clips` — USD Value Clips stitcher
 
-把逐 frame 的 USD cache 串成單一 stage 的 USD Value Clips 形式，含 manifest / topology 自動產出與遞迴偵測 animated prim。
+把逐 frame 的 USD cache 串成單一 stage 的 USD Value Clips 形式，含 manifest / topology 自動產出。`upAxis` 與 `metersPerUnit` 沿用 probe frame。
 
 #### `stitch_clips`
 
@@ -529,18 +531,18 @@ stitch_clips(
 
 | 參數 | 預設 | 用途 |
 |---|---|---|
-| `filepath_template` | (必填) | 逐 frame 路徑樣板，支援 `{frame:04d}` 或 `$F4` |
+| `filepath_template` | (必填) | 逐 frame 路徑樣板，支援 `{frame:04d}` 或 `$F4`；相對路徑以目前工作目錄為準，寫入時轉成絕對路徑 |
 | `primpath` | (必填) | 套用 clips 的 stage prim path |
 | `output_path` | (必填) | 輸出 `.usd` / `.usda` / `.usdc` |
 | `frame_range` | (必填) | 原始檔案 frame 範圍 `(start, end)`（含尾） |
 | `scene_range` | `None` | 場景時間軸範圍；`None` 等於 `frame_range` |
 | `loop` | `False` | scene_range 比 frame_range 長時迴圈延伸 |
 | `clip_set` | `"default"` | clip set 名稱 |
-| `clip_primpath` | `None` | clip 檔案內的 prim 路徑；`None` 等於 `primpath` |
+| `clip_primpath` | `None` | clip 檔案內的 prim 路徑；`None` 等於 `primpath`。必須直接寫在 clip 檔裡：來自 instance、reference 或 sublayer 的 prim，value clip 讀不到，會拋出 `ValueError` |
 | `strict` | `False` | 任一 frame 檔案缺失即 raise `FileNotFoundError` |
 | `gen_topology` / `gen_manifest` | `True` | 是否自動產生 topology / manifest |
 | `probe_frame` | `None` | 生成 topology / manifest 的 frame；`None` 用 `frame_range` 起點 |
-| `auto_detect_prim` | `True` | 遞迴偵測 animated child prim |
+| `auto_detect_prim` | `True` | 列出 probe frame 中有動畫的 prim 供檢查；不影響輸出，clips 一律掛在 `primpath` 並涵蓋其下所有 prim |
 | `fps` | `None` | 輸出 stage 的 FPS；`None` 自動從 probe frame 偵測 |
 
 失敗條件：
@@ -654,7 +656,7 @@ print(inspector.to_json())
 - **命名**：全部 snake_case，與 Python 慣例一致。
 - **回傳型別**：`Optional[List[...]]` 用於「資源不存在」回 None 的查詢；恆定回 list 的函式直接標 `List[...]`。
 - **時間參數**：`core` 的 `compute_prim_scale` / `primitive_xform` 接受 `int`、`float` 或 `Usd.TimeCode`；非 TimeCode 會自動包成 `Usd.TimeCode(time)`。
-- **mirror 偵測**：`compute_prim_scale` 用 rotation determinant < 0 判定鏡像，慣例上在 x 軸帶出負號。
+- **mirror 偵測**：`compute_prim_scale` 用矩陣 determinant < 0 判定鏡像，慣例上在 x 軸帶出負號。
 - **cycle detection**：`get_all_layers_in_layer` 用 visited set 追蹤 `layer.realPath` / 絕對路徑，避免 sublayer 互相 reference 造成無窮遞迴。
 - **scipy 是 optional**：透過 `importlib.util.find_spec` 偵測；不存在時 `scipy_convolve2d` 不會被定義（不是 stub），呼叫端會看到 `AttributeError` 而非靜默走錯路徑。
 - **無 Houdini 的場景**：`__init__.py` 對 `from .core import ...` 加 try/except，純 Python（無 `hou`、有 `pxr`）也能 `from chd_toolkits.stitch_usd_clips import stitch_clips` 當函式用。

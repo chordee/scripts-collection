@@ -25,6 +25,9 @@ def build_materials_assignment_stage(
 
     Returns:
         建構完成的 Usd.Stage；若沒有 shape 子節點或無法建立根 prim 則回傳 None。
+
+    Raises:
+        ValueError: 兩個 mesh 或兩個材質轉成 USD 名稱後相同。
     """
     shape_children = cmds.listRelatives(dag_object, ad=True, f=True, typ="mesh")
     if not shape_children:
@@ -34,13 +37,24 @@ def build_materials_assignment_stage(
     for shape in shape_children:
         om_list.add(shape)
 
+    maya_names = {}
+
+    def usd_name(maya_name):
+        name = maya_name.replace("|", "/").replace(":", "_")
+        other = maya_names.setdefault(name, maya_name)
+        if other != maya_name:
+            raise ValueError(
+                f"{other} and {maya_name} both become {name} in USD. Rename one of them."
+            )
+        return name
+
     stage = Usd.Stage.CreateInMemory()
     mesh_list = [om.MFnMesh(om_list.getDagPath(i)) for i in range(om_list.length())]
 
     for i, mesh in enumerate(mesh_list):
         path = om_list.getDagPath(i).fullPathName()
         shaders, indices = mesh.getConnectedShaders(0)
-        prim = stage.OverridePrim(path.replace("|", "/"))
+        prim = stage.OverridePrim(usd_name(path))
         root_children = stage.GetPrimAtPath("/").GetAllChildren()
         if not root_children:
             continue
@@ -54,12 +68,17 @@ def build_materials_assignment_stage(
             )
             if not material_conns:
                 continue
-            material_name = material_conns[0].replace(":", "_")
+            material_name = usd_name(material_conns[0])
             usd_material = UsdShade.Material.Define(
                 stage, scope.GetPath().AppendChild(material_name)
             )
-            UsdShade.MaterialBindingAPI(prim).Bind(usd_material, materialPurpose=purpose)
+            UsdShade.MaterialBindingAPI.Apply(prim).Bind(
+                usd_material, materialPurpose=purpose
+            )
         elif len(shaders) > 1:
+            UsdShade.MaterialBindingAPI(prim).SetMaterialBindSubsetsFamilyType(
+                UsdGeom.Tokens.nonOverlapping
+            )
             shading_group_names = [om.MFnDependencyNode(x).name() for x in shaders]
             for shader_index, shading_group_name in enumerate(shading_group_names):
                 material_conns = cmds.listConnections(
@@ -67,11 +86,12 @@ def build_materials_assignment_stage(
                 )
                 if not material_conns:
                     continue
-                material_name = material_conns[0].replace(":", "_")
+                material_name = usd_name(material_conns[0])
                 geom_subset = UsdGeom.Subset.Define(
                     stage, prim.GetPath().AppendChild(material_name)
                 )
                 geom_subset.CreateElementTypeAttr("face")
+                geom_subset.CreateFamilyNameAttr(UsdShade.Tokens.materialBind)
                 geom_subset.CreateIndicesAttr(
                     [
                         face_idx
@@ -82,7 +102,7 @@ def build_materials_assignment_stage(
                 usd_material = UsdShade.Material.Define(
                     stage, scope.GetPath().AppendChild(material_name)
                 )
-                UsdShade.MaterialBindingAPI(geom_subset).Bind(
+                UsdShade.MaterialBindingAPI.Apply(geom_subset.GetPrim()).Bind(
                     usd_material, materialPurpose=purpose
                 )
 

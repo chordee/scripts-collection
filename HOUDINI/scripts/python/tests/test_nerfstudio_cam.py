@@ -5,6 +5,7 @@ so the OBJ subnet / camera / playbar mutations do not leak between tests.
 """
 
 import json
+import math
 
 import pytest
 
@@ -80,6 +81,71 @@ def test_create_animated_camera_focal_length():
         cam = create_animated_camera(str(json_path), aperture_width=36.0)
         # (960 / 1920) * 36 = 18.0
         assert cam.parm("focal").eval() == pytest.approx(18.0)
+
+
+def _write_frames(path, frames, **shared):
+    identity = [[1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1]]
+    data = {**shared, "frames": [{"transform_matrix": identity, **frame} for frame in frames]}
+    path.write_text(json.dumps(data))
+    return str(path)
+
+
+def test_frame_number_is_the_last_number_in_the_file_name(tmp_path):
+    json_path = _write_frames(
+        tmp_path / "t.json",
+        [{"file_path": f"images/cam01_{i:04d}.jp2"} for i in (3, 1, 2)], w=100, h=100, fl_x=100)
+    cam = create_animated_camera(json_path)
+    assert [k.frame() for k in cam.parm("tx").keyframes()] == [1, 2, 3]
+
+
+def test_focal_length_from_camera_angle_x(tmp_path):
+    # 2 * atan(36 / 2 / 50): the field of view of a 50 mm lens on a 36 mm film back
+    json_path = _write_frames(
+        tmp_path / "t.json", [{"file_path": "r_1.png"}],
+        w=800, h=800, camera_angle_x=2 * math.atan(0.36))
+    assert create_animated_camera(json_path).parm("focal").eval() == pytest.approx(50.0)
+
+
+def test_per_frame_camera_angle_wins_over_the_shared_focal_length(tmp_path):
+    json_path = _write_frames(
+        tmp_path / "t.json",
+        [{"file_path": "f_1.png", "camera_angle_x": math.pi / 2}, {"file_path": "f_2.png"}],
+        w=2000, h=1000, fl_x=2000)
+    cam = create_animated_camera(json_path)
+    assert [cam.parm("focal").evalAtFrame(f) for f in (1, 2)] == pytest.approx([18.0, 36.0])
+
+
+def test_per_frame_intrinsics_animate_the_focal_length(tmp_path):
+    json_path = _write_frames(
+        tmp_path / "t.json",
+        [{"file_path": "f_1.png", "fl_x": 1000, "w": 2000, "h": 1000},
+         {"file_path": "f_2.png", "fl_x": 2000, "w": 2000, "h": 1000}])
+    cam = create_animated_camera(json_path)
+    assert [cam.parm("focal").evalAtFrame(f) for f in (1, 2)] == pytest.approx([18.0, 36.0])
+    assert (cam.parm("resx").eval(), cam.parm("resy").eval()) == (2000, 1000)
+
+
+@pytest.mark.parametrize("pitch", [0, -30, 80])
+def test_orbit_rotation_is_smooth_between_keyframes(tmp_path, pitch):
+    step = 5
+    frames = []
+    for i in range(int(720 / step) + 1):
+        world = hou.hmath.buildRotate(pitch, 0, 0) * hou.hmath.buildRotate(0, i * step, 0)
+        frames.append({"file_path": f"f_{i + 1:04d}.png",
+                       "transform_matrix": [list(r) for r in world.transposed().asTupleOfTuples()]})
+    cam = create_animated_camera(_write_frames(tmp_path / "t.json", frames, w=100, h=100, fl_x=100))
+
+    def orientation(frame):
+        return hou.Quaternion(cam.worldTransformAtTime(hou.frameToTime(frame)).extractRotationMatrix3())
+
+    def angle(a, b):
+        dot = abs(sum(x * y for x, y in zip(a, b)))
+        return math.degrees(2 * math.acos(min(1.0, dot)))
+
+    for i in range(len(frames) - 1):
+        expected = hou.Quaternion((hou.hmath.buildRotate(pitch, 0, 0)
+                                   * hou.hmath.buildRotate(0, (i + 0.5) * step, 0)).extractRotationMatrix3())
+        assert angle(orientation(i + 1.5), expected) < step, i + 1.5
 
 
 def test_create_animated_camera_resolution(tmp_path):

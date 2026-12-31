@@ -57,7 +57,7 @@ Class 需繼承 `husd.outputprocessor.OutputProcessor`，並覆寫以下方法�
 
 讓輸出 USD 整包可搬移的 output processor，做三件事：
 
-1. **將 reference 路徑改為相對於引用 layer 的相對路徑**，前提是該 reference 位於輸出目錄底下；不在輸出目錄底下的 reference 維持絕對路徑。Python procedural（檔名 `.py` 結尾，例如 Houdini Ocean Procedural 的 `invokegraph.py`）會原樣保留，不被改寫，因為它們是由 USD plugin 解析，而非檔案路徑。
+1. **將 reference 路徑改為相對於引用 layer 的相對路徑**，前提是該 reference 位於輸出目錄底下；不在輸出目錄底下的 reference 維持絕對路徑。Python procedural（檔名 `.py` 結尾，例如 Houdini Ocean Procedural 的 `invokegraph.py`）會原樣保留，不被改寫，因為它們是由 USD plugin 解析，而非檔案路徑。沒有 `./` 開頭的搜尋路徑（例如 `OmniPBR.mdl`）與 URI（例如 `omniverse://...`）同樣保留，除非輸出目錄底下真的有該檔案。
 2. **將 save 路徑視為相對於主 USD 檔目錄**，自動補成絕對路徑。
 3. **寫入 customLayerData**：`hip_file`、`create_time`、`user` 三個欄位，方便下游追蹤 layer 是誰、什麼時候、從哪個場景輸出的。
 

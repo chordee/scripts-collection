@@ -2,10 +2,11 @@
 
 Automatically configures OCIO nodes in RV pipelines:
 - RVDisplayPipelineGroup -> OCIODisplay (with preferred view resolution)
-- RVLinearizePipelineGroup -> OCIOFile (with fallback to ACEScg / scene_linear)
+- RVLinearizePipelineGroup -> OCIOFile (ACEScg / scene_linear for EXR and HDR, config file rules for the rest)
 - RVLookPipelineGroup -> OCIOLook
 """
 
+import copy
 import os
 import sys
 from rv import commands
@@ -17,6 +18,7 @@ PREFERRED_VIEWS = [
 ]
 
 DEFAULT_FILE_COLORSPACE = "ACEScg"
+SCENE_LINEAR_EXTENSIONS = (".exr", ".sxr", ".hdr")
 
 
 def _resolve_default_view(config, display):
@@ -31,10 +33,26 @@ def _resolve_default_view(config, display):
 
 
 def _resolve_file_colorspace(config, media, attributes):
-    inspace = config.parseColorSpaceFromString(media) if media else ""
+    # File rules arrived with config version 2; for an older config OCIO makes up
+    # one that sends every file to the "default" role.
+    has_file_rules = config.getMajorVersion() >= 2
+    parser = config
+    if has_file_rules and not config.isStrictParsingEnabled():
+        # Otherwise a name without a color space parses as the "default" role,
+        # and the file rules are never asked.
+        parser = copy.deepcopy(config)
+        parser.setStrictParsingEnabled(True)
+    inspace = parser.parseColorSpaceFromString(media) if media else ""
+    scene_linear = bool(media) and media.lower().endswith(SCENE_LINEAR_EXTENSIONS)
+    if not inspace and media and not scene_linear and has_file_rules:
+        inspace = config.getColorSpaceFromFilepath(media)[0]
     if not inspace:
+        # RV passes DEFAULT_FILE_COLORSPACE back when Active is toggled by hand,
+        # whether or not the config has it.
         inspace = attributes.get("default_setting", "")
-    if not inspace:
+        if inspace and config.getColorSpace(inspace) is None:
+            inspace = ""
+    if not inspace and scene_linear:
         cs_names = [cs.getName() for cs in config.getColorSpaces()]
         if DEFAULT_FILE_COLORSPACE in cs_names:
             inspace = DEFAULT_FILE_COLORSPACE

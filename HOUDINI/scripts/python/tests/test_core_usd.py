@@ -5,6 +5,8 @@ so the whole file is skipped under plain Python and is only collected when
 running via ``hython -m pytest`` (or ``python tests/run_hython.py``).
 """
 
+from pathlib import Path
+
 import pytest
 
 # core.py does top-level `import hou`; skip the whole module if hou is unavailable.
@@ -30,6 +32,10 @@ from chd_toolkits.core import (
 )
 
 
+def _names(paths):
+    return sorted(Path(path).name for path in paths)
+
+
 # ---------------------------------------------------------------------------
 # compute_prim_scale
 # ---------------------------------------------------------------------------
@@ -50,6 +56,18 @@ def test_compute_prim_scale_non_uniform():
     assert scale[0] == pytest.approx(2.0)
     assert scale[1] == pytest.approx(3.0)
     assert scale[2] == pytest.approx(4.0)
+
+
+@pytest.mark.parametrize("authored, expected", [
+    ((-1.0, 2.0, 3.0), [-1.0, 2.0, 3.0]),
+    ((-1.0, -2.0, -3.0), [-1.0, 2.0, 3.0]),
+    ((-1.0, -2.0, 3.0), [1.0, 2.0, 3.0]),
+])
+def test_compute_prim_scale_puts_a_mirror_on_x_only(authored, expected):
+    stage = Usd.Stage.CreateInMemory()
+    xform = UsdGeom.Xform.Define(stage, "/X")
+    xform.AddScaleOp().Set(authored)
+    assert compute_prim_scale(xform.GetPrim()) == pytest.approx(expected)
 
 
 def test_compute_prim_scale_inherits_parent():
@@ -245,6 +263,50 @@ def test_get_all_layers_in_layer_with_sublayer(tmp_path):
 
     deps = get_all_layers_in_layer(root_path)
     assert any("sub.usda" in d for d in deps)
+
+
+def test_get_all_layers_in_layer_follows_expression_paths(tmp_path):
+    """Paths as the projectrootvariable output processor writes them."""
+    leaf = Sdf.Layer.CreateNew(str(tmp_path / "leaf.usda"))
+    leaf.Save(False)
+    sub = Sdf.Layer.CreateNew(str(tmp_path / "sub.usda"))
+    sub.subLayerPaths.append('`"${PROJECT_ROOT}/leaf.usda"`')
+    sub.Save(False)
+    root = Sdf.Layer.CreateNew(str(tmp_path / "root.usda"))
+    root.expressionVariables = {"PROJECT_ROOT": tmp_path.as_posix()}
+    root.subLayerPaths.append('`"${PROJECT_ROOT}/sub.usda"`')
+    root.subLayerPaths.append('`"${PROJECT_ROOT}/gone.usda"`')
+    root.Save(False)
+
+    found, missing = get_all_layers_in_layer(root.realPath, report_missing=True)
+    assert sorted(Path(p).name for p in found) == ["gone.usda", "leaf.usda", "sub.usda"]
+    assert [Path(p).name for p in missing] == ["gone.usda"]
+
+
+def test_get_all_layers_in_layer_uses_the_variables_of_a_referenced_layer(tmp_path):
+    Sdf.Layer.CreateNew(str(tmp_path / "leaf.usda")).Save(False)
+    asset = Sdf.Layer.CreateNew(str(tmp_path / "asset.usda"))
+    asset.expressionVariables = {"ROOT": tmp_path.as_posix()}
+    asset.subLayerPaths.append('`"${ROOT}/leaf.usda"`')
+    asset.Save(False)
+    root_stage = Usd.Stage.CreateNew(str(tmp_path / "root.usda"))
+    root_stage.DefinePrim("/A").GetReferences().AddReference("./asset.usda")
+    root_stage.Save()
+
+    _, missing = get_all_layers_in_layer(str(tmp_path / "root.usda"), report_missing=True)
+    assert missing == []
+
+
+def test_get_all_layers_in_layer_continues_past_an_expression_that_is_not_a_string(tmp_path):
+    Sdf.Layer.CreateNew(str(tmp_path / "leaf.usda")).Save(False)
+    root = Sdf.Layer.CreateNew(str(tmp_path / "root.usda"))
+    root.expressionVariables = {"N": 1}
+    root.subLayerPaths = ["`${N}`", "./leaf.usda"]
+    root.Save(False)
+
+    found, missing = get_all_layers_in_layer(root.realPath, report_missing=True)
+    assert "leaf.usda" in [Path(p).name for p in found]
+    assert len(missing) == 1
 
 
 def test_get_all_layers_in_layer_handles_missing_file(tmp_path):
@@ -537,6 +599,30 @@ def test_get_all_vdb_paths_from_stage_ignores_unrelated_prims(tmp_path):
     assert paths == []
 
 
+def test_stage_queries_look_inside_instances(tmp_path):
+    texture, volume, clip = (tmp_path / n for n in ("t.exr", "v.vdb", "c.usda"))
+    for path in (texture, volume, clip):
+        path.write_text("#usda 1.0\n")
+    stage = Usd.Stage.CreateInMemory()
+    asset = stage.CreateClassPrim("/_asset")
+    shader = UsdShade.Shader.Define(stage, "/_asset/Tex")
+    shader.CreateInput("file", Sdf.ValueTypeNames.Asset).Set(texture.as_posix())
+    UsdVol.OpenVDBAsset.Define(stage, "/_asset/Vdb").CreateFilePathAttr(volume.as_posix())
+    animated = stage.DefinePrim("/_asset/Anim", "Xform")
+    Usd.ClipsAPI(animated).SetClipAssetPaths([Sdf.AssetPath(clip.as_posix())])
+    for name in ("A", "B"):
+        instance = stage.DefinePrim(f"/World/{name}", "Xform")
+        instance.GetReferences().AddInternalReference(asset.GetPath())
+        instance.SetInstanceable(True)
+
+    for prim_path in ("/", "/World/B"):
+        assert _names(get_all_shader_texture_paths_from_stage(stage, prim_path)) == ["t.exr"]
+        assert _names(get_all_vdb_paths_from_stage(stage, prim_path)) == ["v.vdb"]
+        assert _names(get_all_clip_sequences_from_stage(stage, prim_path)) == ["c.usda"]
+        assert {"t.exr", "v.vdb"} <= set(_names(get_all_asset_paths_from_stage(stage, prim_path)))
+    assert _names(get_all_shader_texture_paths_from_stage(stage, "/World/B/Tex")) == ["t.exr"]
+
+
 def test_get_all_vdb_paths_from_stage_rejects_relative_prim_path():
     stage = Usd.Stage.CreateInMemory()
     with pytest.raises(ValueError):
@@ -743,3 +829,26 @@ def test_set_prim_transform_rejects_invalid_inputs():
     xform = UsdGeom.Xform.Define(stage, "/Geo")
     with pytest.raises(TypeError, match="Cannot convert"):
         set_prim_transform(xform, "invalid_matrix")
+
+
+def test_get_all_layers_follows_a_shared_layer_once_per_variable_set(tmp_path):
+    for name in ("leafA.usda", "leafB.usda"):
+        Sdf.Layer.CreateNew(str(tmp_path / name)).Save()
+    mid = Sdf.Layer.CreateNew(str(tmp_path / "mid.usda"))
+    mid.subLayerPaths.append('`"./${LEAF}.usda"`')
+    mid.Save()
+    root = Usd.Stage.CreateNew(str(tmp_path / "root.usda"))
+    for name in ("A", "B"):
+        asset = Sdf.Layer.CreateNew(str(tmp_path / f"asset{name}.usda"))
+        asset.expressionVariables = {"LEAF": "leaf" + name}
+        asset.subLayerPaths.append("./mid.usda")
+        # Back to the root: the walk has to end on a cycle.
+        Sdf.CreatePrimInLayer(asset, "/Back").referenceList.Prepend(Sdf.Reference("./root.usda", "/A"))
+        asset.Save()
+        root.DefinePrim("/" + name).GetReferences().AddReference(f"./asset{name}.usda", "/Asset")
+    root.Save()
+
+    found, missing = get_all_layers_in_layer(str(tmp_path / "root.usda"), report_missing=True)
+    assert sorted(Path(p).name for p in found) == [
+        "assetA.usda", "assetB.usda", "leafA.usda", "leafB.usda", "mid.usda"]
+    assert missing == []

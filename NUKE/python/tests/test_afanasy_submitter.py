@@ -6,7 +6,10 @@ skipped otherwise; run them inside Nuke with ``Nuke --tg run_tests.py``.
 """
 
 import os
+import re
+import subprocess
 import sys
+import tempfile
 import unittest
 from unittest import mock
 
@@ -42,7 +45,7 @@ class FakeKnob:
 
 class FakeNode:
     def __init__(self, full_name, cls="Write", selected=False, disabled=False,
-                 limit=None):
+                 limit=None, file="D:/out/a.%04d.exr", file_type="exr", render_order=1.0):
         self._full_name = full_name
         self._cls = cls
         self._selected = selected
@@ -52,6 +55,9 @@ class FakeNode:
             first, last = limit or (1, 1)
             self._knobs["first"] = FakeKnob(first)
             self._knobs["last"] = FakeKnob(last)
+            self._knobs["file"] = FakeKnob(file)
+            self._knobs["file_type"] = FakeKnob(file_type)
+            self._knobs["render_order"] = FakeKnob(render_order)
 
     def fullName(self):
         return self._full_name
@@ -82,6 +88,7 @@ class FakeRoot:
 
 
 class FakeNuke:
+    __name__ = "nuke"
     EXE_PATH = "D:/Programs/Nuke17.0v1/Nuke17.0.exe"
 
     def __init__(self, nodes=(), script="D:/shots/sh010/comp_v001.nk", nukex=False,
@@ -92,9 +99,13 @@ class FakeNuke:
         self.saved = 0
         self.ask_answer = True
         self.messages = []
+        self.current_group = None
 
-    def allNodes(self, filter=None, recurseGroups=False):
-        # Mirrors Nuke 17: a class filter stops recursion into groups.
+    def allNodes(self, filter=None, group=None, recurseGroups=False):
+        # Mirrors Nuke 17: without ``group`` only the current group is listed,
+        # and a class filter stops recursion into groups.
+        if group is None and self.current_group is not None:
+            return [n for n in self._nodes if n.fullName().startswith(self.current_group + ".")]
         if filter is not None:
             return [n for n in self._nodes if n.Class() == filter and "." not in n.fullName()]
         if recurseGroups:
@@ -136,6 +147,7 @@ class FakeBlock:
         self.name = name
         self.service = service
         self.env = {}
+        self.depend_mask = None
 
     def setCommand(self, command):
         self.command = command
@@ -148,6 +160,9 @@ class FakeBlock:
 
     def setEnv(self, name, value):
         self.env[name] = value
+
+    def setDependMask(self, mask):
+        self.depend_mask = mask
 
 
 class FakeAf:
@@ -218,8 +233,14 @@ class EnvironmentTests(unittest.TestCase):
 
     def test_sensitive_names_are_never_sent(self):
         for name in ("JOB_API_KEY", "CGRU_TOKEN", "JOB_PASSWORD", "CGRU_SECRET",
-                     "REZ_AUTH"):
+                     "REZ_AUTH", "REZ_PASS", "JOB_DB_PASS", "JOB_APIKEY", "RP_AUTHTOKEN",
+                     "JOB_AUTHORIZATION", "JOB_RENDER_PASSWORD", "PUB_AUTHOR_TOKEN"):
             self.assertFalse(is_allowed_env_var(name), name)
+
+    def test_production_words_are_not_mistaken_for_secrets(self):
+        for name in ("JOB_RENDER_PASS", "RP_RENDERPASS", "RP_PASS_NAME", "RP_KEYFRAME",
+                     "PUB_AUTHOR"):
+            self.assertTrue(is_allowed_env_var(name), name)
 
     def test_path_lists_use_forward_slashes_on_windows(self):
         env = farm_environment(
@@ -262,6 +283,12 @@ class WriteNodeTests(unittest.TestCase):
         names = [n.fullName() for n in list_write_nodes(make_nuke())]
         self.assertEqual(names, ["Write1", "Write2", "Group1.WriteFG"])
 
+    def test_every_write_is_listed_when_opened_inside_a_group(self):
+        nuke = make_nuke()
+        nuke.current_group = "Group1"
+        self.assertEqual([n.fullName() for n in list_write_nodes(nuke)],
+                         ["Write1", "Write2", "Group1.WriteFG"])
+
     def test_default_is_selected_writes(self):
         nuke = FakeNuke([FakeNode("Write1"), FakeNode("Write2", selected=True)])
         self.assertEqual(default_write_names(nuke), ("Write2",))
@@ -281,7 +308,8 @@ class ValidationTests(unittest.TestCase):
         self.assertIn(message, str(ctx.exception))
 
     def test_valid_settings_return_the_write_nodes(self):
-        writes = validate_settings(make_settings(write_names=("Write1", "Group1.WriteFG")),
+        writes = validate_settings(make_settings(write_names=("Write1", "Group1.WriteFG"),
+                                                 write_range_names=("Group1.WriteFG",)),
                                    make_nuke(), is_file=lambda _: True)
         self.assertEqual([w.fullName() for w in writes], ["Write1", "Group1.WriteFG"])
 
@@ -312,9 +340,33 @@ class ValidationTests(unittest.TestCase):
         self.assertInvalid("range is empty",
                            make_settings(write_range_names=("Write1",)), nuke)
 
-    def test_write_limit_ignored_when_the_write_uses_the_job_range(self):
-        nuke = FakeNuke([FakeNode("Write1", limit=(20, 10))])
-        validate_settings(make_settings(), nuke, is_file=lambda _: True)
+    def test_job_range_outside_the_write_limit_is_rejected(self):
+        # Nuke refuses to render frames outside Limit to Range, even with -F.
+        nuke = FakeNuke([FakeNode("Write1", limit=(10, 20))])
+        self.assertInvalid("Limit to Range", make_settings(frame_start=1, frame_end=100), nuke)
+        self.assertInvalid("Limit to Range", make_settings(frame_start=10, frame_end=21), nuke)
+
+    def test_job_range_inside_the_write_limit_is_accepted(self):
+        nuke = FakeNuke([FakeNode("Write1", limit=(10, 20))])
+        validate_settings(make_settings(frame_start=12, frame_end=15), nuke,
+                          is_file=lambda _: True)
+
+    def test_non_ascii_paths_are_rejected_on_windows(self):
+        # afrender hands the command to Windows in the worker's ANSI code page.
+        nuke = FakeNuke([FakeNode("Write1")], script="D:/shots/場景/comp.nk")
+        with self.assertRaises(ValueError) as ctx:
+            validate_settings(make_settings(), nuke, is_file=lambda _: True, platform_name="nt")
+        self.assertIn("ASCII", str(ctx.exception))
+        validate_settings(make_settings(), nuke, is_file=lambda _: True, platform_name="posix")
+        with self.assertRaises(ValueError):
+            validate_settings(make_settings(nuke_path="D:/軟體/Nuke17.0.exe"), make_nuke(),
+                              is_file=lambda _: True, platform_name="nt")
+
+    def test_writes_are_found_from_inside_a_group(self):
+        nuke = make_nuke()
+        nuke.current_group = "Group1"
+        writes = validate_settings(make_settings(), nuke, is_file=lambda _: True)
+        self.assertEqual([w.fullName() for w in writes], ["Write1"])
 
 
 class CommandTests(unittest.TestCase):
@@ -344,6 +396,21 @@ class CommandTests(unittest.TestCase):
 
     def test_farm_python_path(self):
         self.assertEqual(FARM_PYTHON_PATHS, ("C:/RP_APP/show_pipe_infra_transition/common/python/3",))
+
+    def test_ampersand_in_paths_survives_cmd_exe(self):
+        if os.name != "nt":
+            self.skipTest("cmd.exe only exists on Windows")
+        with tempfile.TemporaryDirectory() as root:
+            folder = os.path.join(root, "R&D")
+            os.mkdir(folder)
+            fake_nuke = os.path.join(folder, "nuke.cmd")
+            with open(fake_nuke, "w") as handle:
+                handle.write("@echo ARGS %*\n")
+            script = os.path.join(folder, "comp.nk")
+            command = build_render_command(make_settings(nuke_path=fake_nuke), script, "Write1",
+                                           python_path="C:/py")
+            output = subprocess.run(f"cmd.exe /c {command}", capture_output=True, text=True).stdout
+        self.assertIn(f'-X Write1 -F @#@-@#@x1 "{script}"', output)
 
     def test_nukex_flag(self):
         command = build_render_command(make_settings(use_nukex=True), "D:/a.nk", "Write1",
@@ -384,7 +451,7 @@ class SubmitTests(unittest.TestCase):
 
     def test_write_range_is_chosen_per_write(self):
         nuke = FakeNuke([FakeNode("WriteA", limit=(10, 20)),
-                         FakeNode("WriteB", limit=(30, 40)),
+                         FakeNode("WriteB", limit=(1, 100)),
                          FakeNode("WriteC")])
         settings = make_settings(write_names=("WriteA", "WriteB", "WriteC"),
                                  frame_start=5, frame_end=50,
@@ -394,6 +461,31 @@ class SubmitTests(unittest.TestCase):
         # WriteC has no Limit to Range so its option falls back to the job range.
         self.assertEqual([b.numeric[:2] for b in FakeAf.last_job.blocks],
                          [(10, 20), (5, 50), (5, 50)])
+
+    def test_movie_writes_render_in_a_single_task(self):
+        nuke = FakeNuke([FakeNode("Mov", file="D:/out/a.mov", file_type="mov"),
+                         FakeNode("Mp4", file="D:/out/a.MP4", file_type=" "),
+                         FakeNode("Mxf", file="[value root.name].out", file_type="mxf"),
+                         FakeNode("Exr")])
+        submit_job(make_settings(write_names=("Mov", "Mp4", "Mxf", "Exr"), frame_start=11,
+                                 frame_end=20, frames_per_task=2),
+                   nuke, FakeAf, is_file=lambda _: True, environ={})
+        self.assertEqual([b.numeric for b in FakeAf.last_job.blocks],
+                         [(11, 20, 10, 1), (11, 20, 10, 1), (11, 20, 10, 1), (11, 20, 2, 1)])
+
+    def test_later_render_order_waits_for_earlier_writes(self):
+        nuke = FakeNuke([FakeNode("Final", render_order=2.0),
+                         FakeNode("Pre1", render_order=1.0),
+                         FakeNode("Pre10", render_order=2.0),
+                         FakeNode("G.Pre", render_order=1.0)])
+        submit_job(make_settings(write_names=("Final", "Pre1", "Pre10", "G.Pre")),
+                   nuke, FakeAf, is_file=lambda _: True, environ={})
+        waits_for = {
+            block.name: [other.name for other in FakeAf.last_job.blocks
+                         if block.depend_mask and re.fullmatch(block.depend_mask, other.name)]
+            for block in FakeAf.last_job.blocks}
+        self.assertEqual(waits_for, {"Final": ["Pre1", "G.Pre"], "Pre1": [],
+                                     "Pre10": ["Pre1", "G.Pre"], "G.Pre": []})
 
     def test_validation_failure_does_not_save(self):
         nuke = make_nuke()
@@ -481,6 +573,43 @@ class DialogTests(unittest.TestCase):
         self.assertEqual(settings.write_range_names, ())
         self.assertTrue(settings.use_nukex)
         self.assertEqual(settings.frame_step, 3)
+
+    def test_write_changes_show_up_when_the_window_is_activated(self):
+        _, QtCore = _qt()
+        nuke = make_nuke()
+        dialog = self.make_dialog(nuke)
+        self.column(dialog, 0)[0].setCheckState(QtCore.Qt.CheckState.Unchecked)
+        nuke._nodes[2]._knobs["last"] = FakeKnob(30)
+        nuke._nodes.append(FakeNode("WriteNew", limit=(5, 6)))
+        QtCore.QCoreApplication.sendEvent(
+            dialog, QtCore.QEvent(QtCore.QEvent.Type.WindowActivate))
+        self.assertEqual([i.text() for i in self.column(dialog, 2)],
+                         ["1-100", "1-100", "10-30", "5-6"])
+        self.assertEqual(dialog._checked_write_names(), ("Group1.WriteFG",))
+        self.assertEqual(dialog._write_range_names(), ("Group1.WriteFG", "WriteNew"))
+
+    def test_show_replaces_the_open_window(self):
+        from chd_nuke import afanasy_submitter
+        nuke = make_nuke()
+        with mock.patch.dict(sys.modules, {"nuke": nuke}):
+            first = afanasy_submitter.show()
+            nuke._root = FakeRoot("D:/shots/sh020/other_v002.nk", 5, 6)
+            second = afanasy_submitter.show()
+        self.addCleanup(second.close)
+        self.assertFalse(first.isVisible())
+        self.assertEqual(second.job_name_edit.text(), "other_v002")
+        self.assertEqual(second.frame_start_spin.value(), 5)
+
+    def test_replaced_windows_do_not_pile_up_in_the_main_window(self):
+        from chd_nuke import afanasy_submitter
+        QtWidgets, QtCore = _qt()
+        main_window = QtWidgets.QWidget()
+        with mock.patch.dict(sys.modules, {"nuke": make_nuke()}), \
+                mock.patch.object(afanasy_submitter, "_main_window", return_value=main_window):
+            windows = [afanasy_submitter.show() for _ in range(3)]
+        self.addCleanup(windows[-1].close)
+        QtCore.QCoreApplication.sendPostedEvents(None, QtCore.QEvent.Type.DeferredDelete)
+        self.assertEqual(main_window.children(), [windows[-1]])
 
     def test_submit_reports_validation_errors(self):
         nuke = make_nuke()
