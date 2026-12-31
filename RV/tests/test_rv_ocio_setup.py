@@ -21,7 +21,10 @@ class FakeColorSpace:
 
 
 class FakeConfig:
-    def __init__(self, default_display="sRGB", default_view="ACES 1.0 - SDR Video", views=None, colorspaces=None):
+    def __init__(self, default_display="sRGB", default_view="ACES 1.0 - SDR Video", views=None, colorspaces=None,
+                 file_rules=None, major_version=2):
+        self.file_rules = file_rules or {}
+        self.major_version = major_version
         self.default_display = default_display
         self.default_view = default_view
         self.views = views or ["Raw", "ACES 1.0 - SDR Video", "ACES 2.0 - SDR 100 nits (Rec.709)"]
@@ -38,6 +41,15 @@ class FakeConfig:
 
     def getColorSpaces(self):
         return self.colorspaces
+
+    def getColorSpace(self, name):
+        return next((cs for cs in self.colorspaces if cs.getName() == name), None)
+
+    def getMajorVersion(self):
+        return self.major_version
+
+    def getColorSpaceFromFilepath(self, path):
+        return self.file_rules.get(os.path.splitext(path)[1], "default"), 0
 
     def parseColorSpaceFromString(self, media):
         if "acescg" in media.lower():
@@ -94,7 +106,7 @@ class TestRvOcioSetup(unittest.TestCase):
         self.assertEqual(cs, "ACEScg")
 
     def test_resolve_file_colorspace_fallback_to_default_setting(self):
-        config = FakeConfig()
+        config = FakeConfig(colorspaces=["ACEScg", "Output - sRGB"])
         cs = self.setup_mod._resolve_file_colorspace(config, "render.exr", {"default_setting": "Output - sRGB"})
         self.assertEqual(cs, "Output - sRGB")
 
@@ -107,6 +119,30 @@ class TestRvOcioSetup(unittest.TestCase):
         config = FakeConfig(colorspaces=["sRGB", "Rec709"])
         cs = self.setup_mod._resolve_file_colorspace(config, "render.exr", {})
         self.assertEqual(cs, "scene_linear")
+
+    def test_resolve_file_colorspace_ignores_default_setting_missing_from_config(self):
+        # RV sends OCIO_DEFAULTS["OCIOFile"] back when Active is toggled by hand.
+        config = FakeConfig(colorspaces=["sRGB", "Rec709"])
+        cs = self.setup_mod._resolve_file_colorspace(config, "render.exr", {"default_setting": "ACEScg"})
+        self.assertEqual(cs, "scene_linear")
+
+    def test_resolve_file_colorspace_uses_the_config_file_rules(self):
+        config = FakeConfig(file_rules={".jpg": "sRGB", ".mov": "Rec709"})
+        for media, expected in (("ref.jpg", "sRGB"), ("daily.mov", "Rec709")):
+            self.assertEqual(
+                self.setup_mod._resolve_file_colorspace(config, media, {"default_setting": "ACEScg"}), expected)
+
+    def test_exr_stays_acescg_even_when_a_file_rule_covers_it(self):
+        # The built-in ACES configs map *.exr to ACES2065-1.
+        config = FakeConfig(file_rules={".exr": "ACES2065-1"})
+        self.assertEqual(self.setup_mod._resolve_file_colorspace(config, "beauty.exr", {}), "ACEScg")
+
+    def test_display_referred_media_keeps_the_rv_pipeline_without_file_rules(self):
+        self.rv_commands_mock.nodeType.return_value = "RVLinearizePipelineGroup"
+        for media in ("ref.jpg", "ui.png", "daily.mov"):
+            nodes = self.setup_mod.ocio_node_from_media(
+                FakeConfig(major_version=1), "linearize_node", ["RVLinearize", "RVLensWarp"], media=media)
+            self.assertEqual([n["nodeType"] for n in nodes], ["RVLinearize", "RVLensWarp"], media)
 
     def test_ocio_node_from_media_display_pipeline(self):
         self.rv_commands_mock.nodeType.return_value = "RVDisplayPipelineGroup"
